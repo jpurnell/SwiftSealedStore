@@ -1,7 +1,7 @@
 # SwiftSealedStore Master Plan
 
 **Purpose:** Source of truth for what this package is, its architecture and its roadmap.
-**Last Updated:** 2026-12-22. Revision 4 of the design written after the outside review and the standard-constructions investigation, and **approved** the same day (key commitment and `SealedManifest` added on the owner's answers); no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed.
+**Last Updated:** 2026-12-22. Revision 4 of the design written after the outside review and the standard-constructions investigation, and **approved** the same day (key commitment and `SealedManifest` added on the owner's answers); no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed. Later the same day: SwiftSecureFileStore 1.2.0 (streamed read and replace) released; dependency and roadmap reconciled.
 
 ---
 
@@ -26,7 +26,7 @@ One reviewed way to encrypt a value or a file at rest with a symmetric key, so e
 
 ### Technology Stack
 - **Language:** Swift 6.2 manifest; strict concurrency. **Platforms:** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux.
-- **Dependencies:** SwiftSecureFileStore ~~1.1.0~~ **1.2.0** or later (file locking, atomic replace, permission checks; 1.2.0 adds streamed read and replace, not yet released); swift-crypto 5.2.0 or later; swift-docc-plugin.
+- **Dependencies:** SwiftSecureFileStore ~~1.1.0~~ **1.2.0** or later (file locking, atomic replace, permission checks; 1.2.0 adds streamed read and replace, released 2026-12-22); swift-crypto 5.2.0 or later; swift-docc-plugin.
 - **Testing:** Swift Testing. Reference truth is independent of this code: Wycheproof (HKDF-SHA384, HMAC-SHA-384, AES-GCM), NIST SP 800-38D, Tink's streaming vectors for the segment layer, and a Python `cryptography` oracle; see the proposal's section 10. (~~RFC 5869 HKDF vectors~~: SHA-256 only, so they no longer apply.)
 
 ### Module Structure (planned; only `SealedFormat.swift` exists)
@@ -73,7 +73,7 @@ Sources/SwiftSealedStore/
 ## Roadmap
 
 1. ~~Owner approval of revision 4~~: approved 2026-12-22; `project/plans/upcoming/SealedStore.md`.
-2. SwiftSecureFileStore 1.2.0: streamed read and replace (a release of its own).
+2. ~~SwiftSecureFileStore 1.2.0: streamed read and replace (a release of its own).~~ Shipped 2026-12-22.
 3. Tests first from independent fixtures, then the header, key ID and ring (with expiry), context, segment layer, `SealedValue`, `SealedHeader`, `SealedFile` with anchors and streams, `LegacyFormat`.
 4. Separate-agent review of the header, info layout, segment layer and anchors; Linux and five Apple platforms; gate 0 errors and 0 warnings.
 5. Tag 0.1.0. Migrate SwiftPushInbox against it (the first real consumer); the further outside look at revision 4's additions; then 1.0.0 (not waiting for VaultMCP).

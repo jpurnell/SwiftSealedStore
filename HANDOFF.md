@@ -6,7 +6,7 @@
 
 ## Status of the design: APPROVED (revision 4, 2026-12-22)
 
-Revision 4 is approved (2026-12-22) and lives in `project/plans/upcoming/SealedStore.md`. Section 15 records every answer; only the reviewer and timing for the further outside look before 1.0 are open. **Next: SwiftSecureFileStore 1.2.0** (streamed read and replace), in that repository, before any `SealedFile` stream code here. The scaffold's `SealedFormat.swift` constants (66-byte header) describe revision 3 and must change: the header is now 97 bytes (key commitment added).
+Revision 4 is approved (2026-12-22) and lives in `project/plans/upcoming/SealedStore.md`. Section 15 records every answer; only the reviewer and timing for the further outside look before 1.0 are open. SwiftSecureFileStore **1.2.0 shipped** (2026-12-22, tag `1.2.0`, `023f1a7`): `beginReplace`/`StreamedReplace` and `openForReading`/`StreamedRead`, synchronous single-owner handles, no default size cap; 72/72 on macOS and the iOS, tvOS, watchOS and visionOS simulators, 70/70 on Linux (Starscream). **Next: TDD of SwiftSealedStore per revision 4**, starting with the dependency bump to `from: "1.2.0"` and the 97-byte header constants. The scaffold's `SealedFormat.swift` constants (66-byte header) describe revision 3 and must change: the header is now 97 bytes (key commitment added).
 
 ## Decisions the owner has made (2026-12-21 and 2026-12-22)
 
@@ -24,7 +24,7 @@ Revision 4 is approved (2026-12-22) and lives in `project/plans/upcoming/SealedS
 ## State (verified 2026-12-22)
 
 - Scaffolded today with the development guidelines v2.6.2 (`update.sh --into`, then `setup.swift` with its defaults). Committed as `d106a60`. Remote created 2026-12-22 at the owner's request: `github.com/jpurnell/SwiftSealedStore` (private), `main` tracks `origin/main`.
-- Revision 4 needs SwiftSecureFileStore **1.2.0** (streamed read and replace; not yet written). `Package.swift` (tools 6.2) declares the five Apple platforms and depends on SwiftSecureFileStore `from: "1.1.0"` (`git@github.com:`), swift-crypto `from: "5.2.0"` and swift-docc-plugin. It builds. `Sources/SwiftSealedStore/SealedFormat.swift` holds the header constants; 3 tests pass (header 66 bytes, overhead 82, magic `SEAL`).
+- Revision 4 needs SwiftSecureFileStore **1.2.0** (streamed read and replace; released 2026-12-22; this package still pins `from: "1.1.0"` until the bump). `Package.swift` (tools 6.2) declares the five Apple platforms and depends on SwiftSecureFileStore `from: "1.1.0"` (`git@github.com:`), swift-crypto `from: "5.2.0"` and swift-docc-plugin. It builds. `Sources/SwiftSealedStore/SealedFormat.swift` holds the header constants; 3 tests pass (header 66 bytes, overhead 82, magic `SEAL`).
 - **There is deliberately no public type named `SwiftSealedStore`.** An enum with the module's name shadows the module, and callers could not write `SwiftSealedStore.SealedValue` (SwiftMediaMerge hit this at 1.0). The scaffold's placeholder was replaced.
 - SwiftSecureFileStore **1.1.0** (tagged 2026-12-22) is the first release that declares tvOS and watchOS. Its 42-test suite passes on macOS, the tvOS, watchOS and visionOS simulators, and on Linux (40; two tests are Darwin-only).
 - Corpus registration: `.quality-gate.yml` carries the consistency block; run `quality-gate --check safety` once, or the dashboard shows the package unmeasured.
@@ -32,7 +32,7 @@ Revision 4 is approved (2026-12-22) and lives in `project/plans/upcoming/SealedS
 ## Order of work (proposal revision 4, "Order of work, once approved")
 
 1. ~~Get approval of revision 4~~ Done 2026-12-22.
-2. **SwiftSecureFileStore 1.2.0** (streamed read and replace), a release of its own, on all platforms.
+2. ~~**SwiftSecureFileStore 1.2.0** (streamed read and replace), a release of its own, on all platforms.~~ Done 2026-12-22 (tag `1.2.0`).
 3. **Red tests from independent fixtures (proposal section 10)**: Wycheproof `hkdf_sha384_test.json`, `hmac_sha384_test.json`, `aes_gcm_test.json` (96-bit IVs only); Tink's streaming vectors (tink-java `AesGcmHkdfStreamingTestUtil.java`) through the internal segment seam; a Python `cryptography` oracle for the whole format. **Record each fixture's source and script; never write expected bytes from memory.**
 4. Green: header; key ID and ring (expiry); context; segment layer; `SealedValue`; `SealedHeader`; `SealedFile` with anchors and streams; `LegacyFormat`; `SealedStoreError`.
 5. Legacy fixtures from the **real** existing code (swift-oauth, SwiftMCPClient, SwiftPushInbox) at the commit before migration.

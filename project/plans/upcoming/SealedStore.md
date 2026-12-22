@@ -392,7 +392,7 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 - [x] Standard-constructions investigation (2026-12-22); construction settled (4.3)
 - [ ] ADRs drafted (Section 11)
 - [ ] Reference-truth fixtures with sources (AES-GCM, HKDF-SHA384, HMAC-SHA-384, Python oracle)
-- [ ] SwiftSecureFileStore 1.2.0
+- [x] SwiftSecureFileStore 1.2.0 (2026-12-22: `beginReplace`/`StreamedReplace`, `openForReading`/`StreamedRead`; design `SwiftSecureFileStore/project/plans/upcoming/StreamedIO.md`)
 - [ ] Separate-agent review of header, info layout, segment layer and anchors
 - [ ] Linux run on Starscream
 - [ ] Gate 0 errors and 0 warnings, no suppressions
