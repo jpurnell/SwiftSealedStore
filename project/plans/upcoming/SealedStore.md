@@ -376,6 +376,35 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 
 **Narrative article required:** `SealingGuide.md`. It covers the wire formats; why a context and how to choose one; key rotation, expiry and removal (with the `peek` inventory); streaming; rollback and how to choose an anchor's store, with a wrong example (anchor beside the file); migration from each legacy format; and what the package does not defend (Section 12 and 4.4). README states platforms, that keys must be random, and that rollback detection requires an anchor.
 
+## Implementation notes (decisions made while building, 2026-12-22)
+
+Where building settled something this text left open, or found it wrong. Each is in the code's
+documentation too.
+
+- **Validation trace nonce (Section 10):** the trace's `A0 … AB` is a 12-byte nonce left over from
+  revision 3. Revision 4's prefix is 7 bytes, so the trace uses `A0 … A6`
+  (`Tests/SwiftSealedStoreTests/Fixtures/README.md`).
+- **The context pair (Section 4.1):** `("a", "b:c")` / `("a:b", "c")` cannot be built, because `:` is not
+  in the allowed characters. The tests use `("ab", "c")` / `("a", "bc")`, which shows the same thing.
+- **Segment counts are 64-bit:** watchOS on arm64_32 has a 32-bit `Int`, where 2^32 does not fit.
+- **`SealedHeader.peek`** needs 22 bytes, the magic and format `0x01` (the key ID's position is
+  defined by the format), and reports the algorithm byte without checking it.
+- **`SealedValue.reseal`** always makes a new seal, with a new `SealID`, even for a blob already under
+  the active key.
+- **Anchor errors:** a `SealedStoreError` an anchor throws reaches the caller unchanged (so a
+  rolled-back manifest reports `staleFile`); any other error is `anchorFailed`.
+- **A file the anchor has never recorded is `staleFile`** (fails closed). A consumer adopting an anchor
+  for existing files reads them without it once and writes them back with it.
+- **Streamed reads check the anchor at `readStream`,** before any segment: once the commitment
+  matches, the header's `SealID` is bound to the key, so a stale stream releases no plaintext.
+- **`SealedFile.remove(_:context:anchor:)` added** (not in Section 4): the protocol's `didRemove`
+  needed a caller, and a vault deletes documents. It deletes the file, then tells the anchor; a crash
+  between them reads as `missingFile`, which errs closed.
+- **`SealedManifest` keys entries by the whole encoded context,** not the subject alone, so two
+  purposes with one subject never share an entry. Its contents are JSON (version 1), sealed.
+- **`SealedStreamReader` also reports `keyID`, `sealID` and `needsResealing`,** as `Opened` does.
+- **Not yet built:** `legacy:` (slice 7) on `open`, `reseal`, `read` and `readStream`.
+
 ## Order of work, once approved
 
 1. SwiftSecureFileStore 1.2.0: streamed read and replace, tested on all platforms. A release of its own.
