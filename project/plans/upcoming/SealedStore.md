@@ -1,6 +1,6 @@
 # Design Proposal: SwiftSealedStore, shared at-rest encryption
 
-**Status:** Proposed, **revision 4**, 2026-12-22. Not approved. **This is the live copy.**
+**Status:** **Approved**, revision 4, 2026-12-22 (the owner: "ok, this is good", with answers to every section 15 question; key commitment and `SealedManifest` added on those answers). **This is the live copy.**
 **Written by:** the SwiftSealedStore sessions of 2026-12-21 and 2026-12-22. Claims about the existing implementations are from reading their source; UNVERIFIED marks the rest.
 **Reads with:** `development-guidelines-project/plans/proposals/PostQuantumMigration.md` (rules 1 to 9, the algorithm table, owner decision 7); `project/docs/technical/reviews/` (the outside review and its triage); `project/docs/technical/StandardConstructionsInvestigation.md` (Tink, age and the other standard constructions); stack-map gap `seal` (#15), capability `sealed-store`.
 **Estimate:** about 4 to 6 agent-days for the package (streaming and freshness anchors roughly double revision 3's scope), its Linux and Apple-platform runs, and SwiftSecureFileStore 1.2.0. The five migrations are separate. UNVERIFIED guess.
@@ -13,6 +13,7 @@
 | 2 | 2026-12-21 | Sibling package; fingerprint key IDs; a derived key per seal; swift-crypto | Owner's answers |
 | 3 | 2026-12-22 | Typed `SealingContext`; tvOS and watchOS suites run | Owner: "why not do the typed version now?" |
 | **4** | **2026-12-22** | **SHA-384** for HKDF and the key ID; **context and header bound in HKDF only**; **unknown key ID a distinct error**; **one segmented format** for values and streams (Tink's segment layer under our header; header and context bound in HKDF, segments without AAD); **freshness anchors** against rollback; **retired keys expire**; **VaultMCP is a consumer**; SwiftSecureFileStore 1.2.0 for streamed I/O | Outside review (`reviews/2026-12-22_outside-review_crypto-audit-v2.md`), the owner's answers to it, and `StandardConstructionsInvestigation.md`, all 2026-12-22 (Section 15) |
+| 4, approved | 2026-12-22 | **Key commitment** (32 bytes, AWS v2 pattern; header 97 bytes); **`SealedManifest`** in the package; anchors approved; 1.0 does not wait for VaultMCP; a further outside look at revision 4's additions before 1.0 | Owner's answers to 15.10 to 15.16 |
 
 Revision 3 is commit `85ea2f8` (`git show 85ea2f8:project/plans/proposals/SealedStore.md`).
 
@@ -61,6 +62,7 @@ The "Platforms declared" column answers the outside review's claim that no consu
 - `SealedSegments.swift`: the segment layer (Tink's, exactly), shared by values and streams; `SealedStreamWriter` and `SealedStreamReader`.
 - `SealedFile.swift`: whole-file and streamed files through SwiftSecureFileStore, with an optional freshness anchor.
 - `FreshnessAnchor.swift`: the protocol a consumer implements to detect rollback (Section 4.4).
+- `SealedManifest.swift`: a sealed, anchored map of entry names to `SealID`s; a `FreshnessAnchor` for many files under one root anchor.
 - `SealedHeader.swift`: an **unauthenticated** peek at a blob's format, algorithm and key ID, for finding blobs a retired key still holds.
 - `LegacyFormat.swift`: the opt-in reader for the three deployed legacy formats.
 - `SealedStoreError.swift`: the package's own error type (Section 4.6).
@@ -115,6 +117,10 @@ public protocol FreshnessAnchor: Sendable {
 }
 public struct AnchorState: Sendable, Equatable { public var current: SealID; public var pending: SealID? }
 
+public final class SealedManifest: FreshnessAnchor {
+    public init(path: String, context: SealingContext, keys: SealingKeyRing, root: any FreshnessAnchor) throws(SealedStoreError)
+}
+
 public enum SealedFile {
     public static func read(_ path: String, context: SealingContext, keys: SealingKeyRing,
                             anchor: (any FreshnessAnchor)? = nil, legacy: LegacyFormat? = nil,
@@ -134,13 +140,15 @@ public final class SealedStreamReader { func next() throws(SealedStoreError) -> 
 
 The ring's key is a **master key**, never used to encrypt directly. Each seal draws a fresh 32-byte salt and derives a one-use key:
 
-`sealKey = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: "SwiftSealedStore v1" ‖ header[0..<33] ‖ encodedContext, outputByteCount: 32)`
+`okm = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: "SwiftSealedStore v1" ‖ header[0..<33] ‖ encodedContext, outputByteCount: 64)`
+
+`sealKey = okm[0..<32]` encrypts the segments; `commitment = okm[32..<64]` is stored in the header (Section 4.3, key commitment).
 
 **SHA-384, not SHA-256** (revision 4): the portfolio rules call for SHA-384/512 in new formats where we control both ends, and the owner's 2026-12-07 decision says the same. Nothing is deployed, so this costs nothing on disk. Independent vectors exist (Wycheproof `hkdf_sha384_test.json`, 83 tests). The key ID uses HMAC-SHA-384 for the same reason (Section 4.2).
 
 **`encodedContext`** is `0x01`, a 1-byte length and the namespace, a 1-byte length and the purpose, then `0x00` (no subject) or `0x01`, a 1-byte length and the subject. Namespace and purpose: 1 to 64 characters from `a-z 0-9 . -`. Subject: 0 to 128 UTF-8 bytes. Length-prefixing means `("a", "b:c")` and `("a:b", "c")` never encode alike.
 
-**Everything is bound in the derivation; segments carry no AAD** (revision 4). Every header byte except the salt is in the HKDF info, and the salt is the HKDF salt, so any change to the header or the context derives a different key (or, for the nonce prefix, a different nonce) and every tag fails. This follows the outside review's finding 3.3 (bind the context once, in the key) and goes one step further, as Tink's streaming design does: with the header in the info as well, the segments need no AAD at all, which is what lets Tink's published vectors test the segment layer (Section 4.3).
+**Everything is bound in the derivation; segments carry no AAD** (revision 4). Every header byte except the salt and the commitment is in the HKDF info, the salt is the HKDF salt, and the commitment is an HKDF output checked before decryption, so any change to the header or the context derives a different key (or, for the nonce prefix, a different nonce) and every tag fails. This follows the outside review's finding 3.3 (bind the context once, in the key) and goes one step further, as Tink's streaming design does: with the header in the info as well, the segments need no AAD at all, which is what lets Tink's published vectors test the segment layer (Section 4.3).
 
 **Why keep the derived key**, given its first reason (the nonce bound) is distant: it is now the single place the header and context are bound; a leaked one-use key exposes one blob, not the master; and streaming needs a per-stream key anyway.
 
@@ -157,7 +165,7 @@ The ring's key is a **master key**, never used to encrypt directly. Each seal dr
 
 `StandardConstructionsInvestigation.md` found that no standard format meets rules 1 and 5, and that the right construction is **STREAM** (Hoang, Reyhanitabar, Rogaway, Vizár, 2015) in the exact form **Tink's AES-GCM-HKDF streaming** uses. Revision 4 therefore has **one format**: a value is a short stream held in memory; a file may be written and read segment by segment. Nothing is deployed, so revision 3's separate single-value layout is dropped rather than kept beside it.
 
-**Header, 65 bytes, all integers big-endian:**
+**Header, 97 bytes, all integers big-endian:**
 
 | Offset | Size | Field | Bound by |
 |---|---|---|---|
@@ -168,21 +176,22 @@ The ring's key is a **master key**, never used to encrypt directly. Each seal dr
 | 22 | 4 | segment size, in ciphertext bytes (written as 65,536) | HKDF info |
 | 26 | 7 | nonce prefix, random | HKDF info and every nonce |
 | 33 | 32 | salt, random (also the `SealID`) | HKDF salt |
-| 65 | | segments | |
+| 65 | 32 | key commitment: `okm[32..<64]` | compared in constant time before any segment is opened |
+| 97 | | segments | |
 
 **Segments, Tink's layer exactly:**
 - Segment *i* is `AES.GCM.seal(chunk, using: sealKey, nonce: prefix ‖ be32(i) ‖ last, authenticating: empty)`, written as ciphertext ‖ 16-byte tag; `last` is `0x01` on the final segment and `0x00` otherwise.
-- Segment 0 holds at most `segmentSize − 65 − 16` plaintext bytes; later segments at most `segmentSize − 16`. Every segment but the last is full. Only segment 0 may be empty (an empty plaintext is one empty final segment). At most 2^32 segments.
+- Segment 0 holds at most `segmentSize − 97 − 16` plaintext bytes; later segments at most `segmentSize − 16`. Every segment but the last is full. Only segment 0 may be empty (an empty plaintext is one empty final segment). At most 2^32 segments.
 - A reader releases a segment's plaintext only after its tag verifies, and reports the end only after a segment flagged final verifies: a stream cut at a boundary, a dropped, duplicated, reordered or swapped segment, or a misplaced final flag all fail `authenticationFailed`.
 - The reader accepts only the segment size this version writes (65,536); an internal test seam accepts others so Tink's vectors (segment sizes 64 to 128) can run.
 
-**Sizes.** A 5-byte value is 65 + 5 + 16 = 86 bytes. Overhead is 81 bytes, plus 16 per further 65,520 bytes.
+**Sizes.** A 5-byte value is 97 + 5 + 16 = 118 bytes. Overhead is 113 bytes, plus 16 per further 65,520 bytes.
 
 **The nonce prefix stays random** although the key is one-use (outside review 3.6): if the salt source ever repeated, the prefix still keeps nonces apart. (The review's other reason, that CryptoKit cannot take a chosen nonce, is not right: `AES.GCM.seal` takes `nonce:`.)
 
 **Two ways in.** `SealedValue` seals and opens whole values in memory (bounded by the 16 MiB default cap on reads). `SealedFile.writeStream` and `readStream` move a file a segment at a time; a stream is written to a temporary file in the same directory and moved into place with the same atomic replace as a whole file, so a reader never sees half a stream at the final path.
 
-**Key commitment (owner question 15.15).** AES-GCM is not key-committing; the outside review judged commitment unnecessary for single-owner rings. If wanted, the AWS Encryption SDK v2 pattern costs one more HKDF output and 32 header bytes: a commitment value derived from the same inputs under a separate label, stored in the header and compared in constant time before any segment is opened. It cannot be added later without a new format version, which is why it is asked now.
+**Key commitment (owner decision, 2026-12-22).** AES-GCM is not key-committing: a ciphertext can be crafted to open under two different keys. The outside review judged that out of reach for single-owner rings; the owner chose to close it anyway, because it cannot be added later without a new format version. Following the AWS Encryption SDK v2 pattern, the HKDF output is 64 bytes: the first 32 are the segment key, the last 32 the **commitment**, stored at header bytes 65 to 96. A reader derives both and compares the commitment in constant time (an XOR-accumulate over all 32 bytes, no early exit) **before opening any segment**; a mismatch is `authenticationFailed`. Two master keys, salts or contexts that gave the same commitment would be a collision in 256 bits of HKDF-SHA384 output. The commitment is not secret: it is a function of the key and reveals nothing more than the GCM tags already do. The Tink-vector seam (Section 10) works below this layer and is unaffected.
 
 ### 4.4 Freshness anchors: detecting rollback (new in revision 4)
 
@@ -197,15 +206,15 @@ The ring's key is a **master key**, never used to encrypt directly. Each seal dr
 - **Delete detection:** an anchor with a `current` and no file fails with `missingFile` rather than reading as "no data yet".
 - **No anchor, no check:** passing none keeps revision 3's behaviour, and the guide says plainly what that does not defend.
 
-**Many files under one anchor.** VaultMCP will seal many documents; an anchor entry per document may not fit its store. The pattern for that case is a **sealed manifest** (path to SealID), itself one anchored file: one trusted entry covers the whole set. Revision 4 documents the pattern and lets the consumer build the manifest from `SealedFile` and `SealID`; a `SealedManifest` type joins the package when VaultMCP's restricted-tier design (its items 4.1 and 4.2) fixes what it needs. **Owner question 15.12.**
+**Many files under one anchor.** VaultMCP will seal many documents; an anchor entry per document may not fit its store. The pattern for that case is a **sealed manifest** (path to SealID), itself one anchored file: one trusted entry covers the whole set. **`SealedManifest` is in the package** (owner, 2026-12-22): a sealed file mapping entry names to `SealID`s, itself read and written through `SealedFile` with the consumer's single root anchor. It conforms to `FreshnessAnchor`, so a consumer passes the manifest as the anchor for each document: `willReplace` rewrites the manifest with the entry's `pending`, the document is replaced, `didReplace` rewrites it with `current`. That is two manifest writes per document write, acceptable at a vault's write rate and stated in the guide. Entries are keyed by the document's context subject (its path, for VaultMCP).
 
 **What anchors do not defend:** an attacker who can write the anchor's store too, or a restore of the whole device from a backup that carries both (Keychain items marked "this device only" are not restored to another device, UNVERIFIED for every backup path).
 
 ### 4.5 Opening, in order
 
-1. Length at least 81 bytes; magic `SEAL`; format `0x01`; algorithm in the policy; segment size the one this version writes. Otherwise `unsupportedFormat` or `algorithmNotAllowed`.
+1. Length at least 113 bytes; magic `SEAL`; format `0x01`; algorithm in the policy; segment size the one this version writes. Otherwise `unsupportedFormat` or `algorithmNotAllowed`.
 2. Look up the key ID. Not in the ring: `unknownKeyID(id)` (revision 4: a distinct error; the ID is public, so naming it leaks nothing, outside review 3.5). A retired key past `notAfter`: `retiredKeyExpired(id)`.
-3. Derive the key; open segment by segment. Any failure here (wrong key, wrong context, edited header, edited ciphertext or tag, a segment dropped, repeated or out of order, a stream cut short): **`authenticationFailed`**, one case for all of them.
+3. Derive the key and the commitment; compare the commitment in constant time; then open segment by segment. Any failure here (wrong key, wrong context, edited header, edited commitment, ciphertext or tag, a segment dropped, repeated or out of order, a stream cut short): **`authenticationFailed`**, one case for all of them.
 4. With an anchor: compare the `SealID`. Mismatch: `staleFile`.
 5. A blob not starting `SEAL`, or one that starts `SEAL` and fails step 3: tried as legacy **only if** the caller passed `legacy:`; then `needsResealing = true`.
 
@@ -231,7 +240,7 @@ Each existing format is `AES.GCM.combined` with no header. A legacy blob opens *
 
 **Order:** #3 first, then #4, then #1 and #2 together. **#5 follows VaultMCP's own restricted-tier decisions** (its plan items 4.1, on-disk shape, and 4.2, the unlock that must yield or release the key); its needs shape this package's 0.x API now, but its adoption is its own release. Each migration is a release of its own package; this proposal performs none.
 
-**Real consumer for 1.0 (Rule 5):** the first migration that ships, most likely #3. The package stays 0.x until one resolves the tag from a clean resolve and passes its own tests. Because VaultMCP is the only consumer of streaming and anchors-with-manifest, those parts should also have VaultMCP's resolve before 1.0 (owner question 15.13).
+**Real consumer for 1.0 (Rule 5):** the first migration that ships, most likely #3. The package stays 0.x until one resolves the tag from a clean resolve and passes its own tests. **1.0 does not wait for VaultMCP** (owner, 2026-12-22: "let's get it done"), although it is the only consumer of streaming and the manifest; those parts are held to the same tests and the further outside look (15.11).
 
 ## 7. Source & API Compatibility
 
@@ -265,6 +274,8 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 - **Context binding:** a blob for A refuses B; #1's file refuses to open as #2's.
 - **Key ring:** a retired key opens with `needsResealing`; `unknownKeyID` names the ID; an expired retired key fails `retiredKeyExpired` at `notAfter` + 1 s and opens at `notAfter` − 1 s (clock injected); the active key never expires; non-256-bit and duplicate keys refused; `reseal` moves a blob to the active key; `SealedHeader.peek` reports the key ID of a sealed blob and refuses anything else.
 - **Segments and streams:** round trip at 0 bytes, 1 byte, exactly one segment, one segment + 1 byte, many segments, through both `SealedValue` and the stream types (same bytes for the same inputs); truncation at every segment boundary and mid-segment; a dropped, duplicated, reordered or swapped segment; the final flag on a non-final segment; a segment spliced from another stream under the same key; the reader releases nothing from a segment before it authenticates; memory stays bounded for a stream larger than the 16 MiB cap.
+- **Key commitment:** flipping any commitment byte fails `authenticationFailed` and no segment is decrypted (spy on the seam); commitments differ across master keys, salts and contexts; the comparison takes the same path for every mismatch position (a structural test of the loop, not a timing test).
+- **Manifest:** documents anchored through a `SealedManifest`; a rolled-back document fails `staleFile`; a rolled-back manifest fails against the root anchor; a crash after the document replace and before the manifest's `didReplace` still reads.
 - **Anchors:** current matches; pending matches (crash simulated between replace and `didReplace`); an older valid file fails `staleFile`; anchored but missing fails `missingFile`; no anchor, no check; an anchor whose store throws fails `anchorFailed` and returns no plaintext.
 - **Algorithm policy:** `0x00`, `0x02` and unknown values refused.
 - **Legacy:** each fixture; refused without `legacy:`; the `SEAL`-prefixed collision case.
@@ -277,6 +288,7 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 - [ ] ADR: "Sealing is its own package above SwiftSecureFileStore."
 - [ ] ADR: "One derived key per seal (HKDF-SHA384 with a stored salt); the ring's keys are master keys; the context is bound in the derivation only."
 - [ ] ADR: "Key IDs are HMAC-SHA-384 fingerprints; retired keys may carry an expiry."
+- [ ] ADR: "Every seal carries a 32-byte key commitment from the same HKDF output, checked before decryption."
 - [ ] ADR: "Rollback is detected by a consumer-held freshness anchor over SealIDs, not by data in the blob."
 - [ ] ADR: "One segmented format for values and streams: Tink's AES-GCM-HKDF streaming segment layer under our header."
 - Implements post-quantum rules 1, 2, 4 and 5; rule 3's removal-date idea applied to keys.
@@ -304,9 +316,9 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 | 4.7 retired-key expiry | **Accepted** with the clock caveat (4.2) |
 
 **Where this design is most likely wrong now.**
-1. *The header, derivation and anchors are still our composition, and the outside review saw revision 3, not this.* The segment layer is now Tink's, tested against Tink's vectors; what remains ours is the 65-byte header, the info layout, and the anchor protocol. Owner question 15.11 asks whether these need another outside look before 1.0.
+1. *The header, derivation and anchors are still our composition, and the outside review saw revision 3, not this.* The segment layer is now Tink's, tested against Tink's vectors; what remains ours is the 97-byte header, the info layout, the key/commitment split, the anchor protocol and the manifest. The owner expects another outside look at these before 1.0 (15.11).
 2. *The anchor's guarantee is only as good as its store,* and the package cannot see that store. A consumer that anchors in a file beside the sealed file gains nothing. The guide must say so with examples.
-3. *Key commitment.* AES-GCM is not key-committing. Every ring belongs to one owner and the key ID selects one key, so the multi-key attack needs keys the attacker does not have. If a ring ever mixes keys from parties who do not trust each other, this must be revisited.
+3. *Key commitment* is now in the format (4.3). What is ours is the split of one HKDF output into key and commitment and the constant-time comparison; both are tested (Section 10).
 4. *Context choice is still the caller's;* two packages that pick the same namespace and purpose recreate pain point 2. Convention (namespace = package) and a per-migration test.
 5. *Expiry depends on the clock* and only fails closed forwards.
 6. *A fingerprint in the clear* lets an attacker test a guessed weak key; keys must be random.
@@ -324,13 +336,11 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 
 ### 13.1 Standard constructions (investigated 2026-12-22)
 
-`project/docs/technical/StandardConstructionsInvestigation.md` evaluated Tink (streaming AEAD and its key prefixes), the AWS Encryption SDK v2, age v1, libsodium secretstream and the STREAM/CHAIN paper against rules 1, 2, 4 and 5, context binding, streaming, key commitment, swift-crypto implementability and test vectors, from primary sources. **No format fits:** each fails rule 1 (no key ID or no algorithm ID), and none has a Swift implementation inside rule 5. **The construction does:** STREAM, in Tink's exact segment layout, buildable from `HKDF` and `AES.GCM` alone, with Tink's published vectors for the segment layer. AWS v2 is the reference for key commitment if the owner wants it (15.15). age and libsodium are references only.
+`project/docs/technical/StandardConstructionsInvestigation.md` evaluated Tink (streaming AEAD and its key prefixes), the AWS Encryption SDK v2, age v1, libsodium secretstream and the STREAM/CHAIN paper against rules 1, 2, 4 and 5, context binding, streaming, key commitment, swift-crypto implementability and test vectors, from primary sources. **No format fits:** each fails rule 1 (no key ID or no algorithm ID), and none has a Swift implementation inside rule 5. **The construction does:** STREAM, in Tink's exact segment layout, buildable from `HKDF` and `AES.GCM` alone, with Tink's published vectors for the segment layer. AWS v2's key-commitment pattern is adopted (15.15). age and libsodium are references only.
 
 ## 14. Future Directions
 
 - A second algorithm under the algorithm byte, or AES-GCM-SIV if swift-crypto offers it.
-- A `SealedManifest` type once VaultMCP's restricted tier fixes its needs.
-- Key commitment, if rings ever mix keys across trust boundaries.
 - A key-recovery companion (gap #16) that wraps the ring.
 - A conformance suite consumers run against their own stores.
 
@@ -351,14 +361,16 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 8. Retired keys have a removal mechanism (4.2).
 9. The corrections to the review's reasoning (zero nonce, retired-key clock, revoked-secret replay) stand.
 
-**Still open:**
-10. Approve the freshness-anchor design (4.4), including that it is opt-in per call.
-11. Do streaming and anchors, which the outside review has not seen, need a further outside look before 1.0?
-12. `SealedManifest` in the package now, or the pattern only until VaultMCP's items 4.1 and 4.2 are decided?
-13. Should 1.0 wait for VaultMCP to resolve the tag, since it is the only consumer of streaming?
-14. Segment size 65,536 ciphertext bytes (Tink's default range; age uses 64 KiB of plaintext). Confirm.
-15. **Key commitment:** include the 32-byte AWS-style commitment now (it cannot be added later without a format change), or accept the review's judgment that single-owner rings do not need it?
-16. **One format for values and streams** (4.3), replacing revision 3's single-value layout: confirm.
+**Answered 2026-12-22, on revision 4:**
+10. Freshness anchors (4.4), opt-in per call: **yes**.
+11. A further outside look at revision 4's additions (header and info layout, commitment, segment layer, anchors, manifest) before 1.0: **"probably, let's confirm"**. Planned; the reviewer and timing are to be confirmed with the owner before 1.0.
+12. `SealedManifest` in the package now: **yes** (4.4).
+13. 1.0 waits for VaultMCP: **no**, "let's get it done".
+14. Segment size 65,536 ciphertext bytes: **ok**.
+15. Key commitment: **yes** (4.3).
+16. One format for values and streams: **yes**.
+
+**Still open:** who does the further outside look (11), and when.
 
 ## 16. Documentation Strategy
 
@@ -370,7 +382,7 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 2. Red tests from the fixtures (Section 10), then green: the header, key ID and ring (with expiry), context, `SealedValue`, `SealedHeader`, `SealedFile`, anchors, the segment layer and the stream types, `LegacyFormat`, errors.
 3. The separate-agent review of the header, info layout, segment layer and anchors (decision 9, stage 1); fix what it finds.
 4. Linux and the five Apple simulators; gate 0/0; `SealingGuide.md`; README, CHANGELOG, master plan reconciled.
-5. Tag 0.1.0. Migrate #3; then 1.0.0 once question 11 and 13 are settled.
+5. Tag 0.1.0. Migrate #3; the further outside look (15.11); then 1.0.0.
 
 ## Review checklist
 
@@ -384,4 +396,4 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 - [ ] Separate-agent review of header, info layout, segment layer and anchors
 - [ ] Linux run on Starscream
 - [ ] Gate 0 errors and 0 warnings, no suppressions
-- [ ] Owner approval, then move to `upcoming/`
+- [x] Owner approval (2026-12-22), moved to `upcoming/`

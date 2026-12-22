@@ -1,14 +1,14 @@
 # SwiftSealedStore Master Plan
 
 **Purpose:** Source of truth for what this package is, its architecture and its roadmap.
-**Last Updated:** 2026-12-22. Revision 4 of the design written after the outside review and the standard-constructions investigation; proposed, not yet approved; no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed.
+**Last Updated:** 2026-12-22. Revision 4 of the design written after the outside review and the standard-constructions investigation, and **approved** the same day (key commitment and `SealedManifest` added on the owner's answers); no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed.
 
 ---
 
 ## Project Overview
 
 ### Mission
-One reviewed way to encrypt a value or a file at rest with a symmetric key, so every package that seals local data does it the same way: AES-256-GCM in Tink's streaming segment layout under a versioned header carrying an algorithm and a key ID, a derived key (HKDF-SHA384) for every seal, a typed context bound into each blob, streamed large files, rollback detection through consumer-held freshness anchors, and retired keys that expire. It closes stack-map gap #15 ("Shared at-rest encryption", capability `sealed-store`) and implements rules 1, 2 and 4 of the post-quantum migration proposal.
+One reviewed way to encrypt a value or a file at rest with a symmetric key, so every package that seals local data does it the same way: AES-256-GCM in Tink's streaming segment layout under a versioned header carrying an algorithm and a key ID, a derived key (HKDF-SHA384) for every seal, a typed context bound into each blob, streamed large files, rollback detection through consumer-held freshness anchors (one anchor for many files through `SealedManifest`), key commitment, and retired keys that expire. It closes stack-map gap #15 ("Shared at-rest encryption", capability `sealed-store`) and implements rules 1, 2 and 4 of the post-quantum migration proposal.
 
 ### Target Users
 - VaultMCP's restricted tier (banking, insurance, credentials, medical documents), confirmed as a consumer by the owner 2026-12-22; its needs (many files, large files, rollback) shape 0.1.0.
@@ -52,7 +52,7 @@ Sources/SwiftSealedStore/
 | `LegacyFormat` | how to open a pre-versioned blob |
 
 ### Data Flow
-`plaintext` → fresh 32-byte salt and 7-byte nonce prefix → HKDF-SHA384(master key, salt, info = label ‖ header[0..<33] ‖ encoded context) → one-use key → AES-256-GCM segments of 65,536 ciphertext bytes, nonce = prefix ‖ index ‖ last-flag, no AAD → `SEAL` header (65 bytes) ‖ segments. (Revision 3: ~~HKDF-SHA256, a single GCM call, AAD = header ‖ context, a 66-byte header~~.)
+`plaintext` → fresh 32-byte salt and 7-byte nonce prefix → HKDF-SHA384(master key, salt, info = label ‖ header[0..<33] ‖ encoded context) → one-use key → AES-256-GCM segments of 65,536 ciphertext bytes, nonce = prefix ‖ index ‖ last-flag, no AAD → `SEAL` header (97 bytes, ending in a 32-byte key commitment) ‖ segments. (Revision 3: ~~HKDF-SHA256, a single GCM call, AAD = header ‖ context, a 66-byte header~~.)
 
 ---
 
@@ -72,11 +72,11 @@ Sources/SwiftSealedStore/
 
 ## Roadmap
 
-1. Owner approval of revision 4, including its open questions (anchors, key commitment, one format, manifest timing); it moves to `project/plans/upcoming/`.
+1. ~~Owner approval of revision 4~~: approved 2026-12-22; `project/plans/upcoming/SealedStore.md`.
 2. SwiftSecureFileStore 1.2.0: streamed read and replace (a release of its own).
 3. Tests first from independent fixtures, then the header, key ID and ring (with expiry), context, segment layer, `SealedValue`, `SealedHeader`, `SealedFile` with anchors and streams, `LegacyFormat`.
 4. Separate-agent review of the header, info layout, segment layer and anchors; Linux and five Apple platforms; gate 0 errors and 0 warnings.
-5. Tag 0.1.0. Migrate SwiftPushInbox against it (the first real consumer); 1.0.0 after the owner settles whether revision 4's additions need another outside look and whether VaultMCP must resolve first.
+5. Tag 0.1.0. Migrate SwiftPushInbox against it (the first real consumer); the further outside look at revision 4's additions; then 1.0.0 (not waiting for VaultMCP).
 6. Migrations: SwiftIdentity (replacement), then swift-oauth and SwiftMCPClient together, then VaultMCP's restricted tier once its own design (items 4.1, 4.2) is settled; each in its own package and release.
 
 Not on the 12-21 release list.

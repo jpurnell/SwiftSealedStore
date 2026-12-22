@@ -1,8 +1,8 @@
 # SwiftSealedStore
 
-Shared at-rest encryption for the portfolio: seal a value or a file with AES-256-GCM, a versioned header, a key ID and a derived key per seal, bound to a typed context.
+Shared at-rest encryption for the portfolio: seal a value or stream a file with AES-256-GCM, a versioned header, a key ID, a derived key and key commitment per seal, bound to a typed context, with optional rollback detection.
 
-**Status:** pre-release, design proposed. Only the format constants exist; there is no sealing API yet. See `project/plans/proposals/SealedStore.md` (design, revision 3) and `HANDOFF.md`.
+**Status:** pre-release, design approved (revision 4, 2026-12-22). There is no sealing API yet. See `project/plans/upcoming/SealedStore.md` and `HANDOFF.md`.
 
 **Platforms (planned):** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux.
 

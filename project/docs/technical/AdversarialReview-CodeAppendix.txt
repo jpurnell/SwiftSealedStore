@@ -3,7 +3,7 @@ SwiftSealedStore: code appendix to "SwiftSealedStore: design for adversarial rev
 
 Written 2026-12-22 for revision 3. Parts A to F describe REVISION 3, as reviewed.
 Part G (at the end) gives the REVISION 4 changes; where they differ, part G wins.
-Source of record: project/plans/proposals/SealedStore.md (now revision 4).
+Source of record: project/plans/upcoming/SealedStore.md (now revision 4).
 Nothing here is implemented yet except the header constants (Sources/SwiftSealedStore/SealedFormat.swift).
 Every snippet is PROPOSED code; the bytes and calls are what the review is asked to attack.
 
@@ -187,24 +187,29 @@ offset  size  field
     22     4  segment size, ciphertext bytes (written: 65536)
     26     7  nonce prefix, random
     33    32  salt, random  (== SealID)
-    65     -  segments
+    65    32  key commitment = okm[32..<64]
+    97     -  segments
 
     info    = "SwiftSealedStore v1" || header[0..<33] || encodedContext
-    sealKey = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: info, L = 32)
+    okm        = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: info, L = 64)
+    sealKey    = okm[0..<32];   commitment = okm[32..<64]  (stored at header[65..<97];
+                 reader compares in constant time BEFORE opening any segment; mismatch -> authenticationFailed)
     nonce(i, last) = header[26..<33] || UInt32(i).bigEndian || (last ? 0x01 : 0x00)
     segment i = AES.GCM.seal(chunk_i, using: sealKey, nonce: nonce(i, last), authenticating: <empty>)
                 -> ciphertext || tag(16)
-    segment 0 plaintext <= segmentSize - 65 - 16; later <= segmentSize - 16;
+    segment 0 plaintext <= segmentSize - 97 - 16; later <= segmentSize - 16;
     all but the last full; only segment 0 may be empty; at most 2^32 segments.
 
     let mac = HMAC<SHA384>.authenticationCode(for: Data(label.utf8), using: masterKey)
-    let sealKey = HKDF<SHA384>.deriveKey(inputKeyMaterial: masterKey, salt: salt,
-                                         info: info, outputByteCount: 32)
+    let okm = HKDF<SHA384>.deriveKey(inputKeyMaterial: masterKey, salt: salt,
+                                     info: info, outputByteCount: 64)
+    // split okm into sealKey (first 32) and commitment (last 32)
+    // constant-time compare: var diff: UInt8 = 0; for i in 0..<32 { diff |= a[i] ^ b[i] }; ok = diff == 0
     let box = try AES.GCM.seal(chunk, using: sealKey,
                                nonce: try AES.GCM.Nonce(data: prefix + be32(i) + [last ? 1 : 0]))
 
-G.2 No AAD anywhere. The header (except the salt) and the context are bound through HKDF info;
-    the salt is the HKDF salt; the prefix is in every nonce. (Rev 3 put header and context in AAD.)
+G.2 No AAD anywhere. The header (except salt and commitment) and the context are bound through
+    HKDF info; the salt is the HKDF salt; the prefix is in every nonce; the commitment is an HKDF output. (Rev 3 put header and context in AAD.)
 
 G.3 Distinct errors, in the order checked:
 
@@ -244,6 +249,15 @@ public struct AnchorState: Sendable, Equatable { public var current: SealID; pub
     write:  anchor.willReplace(ctx, new)  ->  SecureFileStore.replace  ->  anchor.didReplace(ctx, new)
     read:   open and authenticate  ->  sealID == state.current || sealID == state.pending
             else staleFile;   state != nil && file absent -> missingFile
+
+G.7 SealedManifest (owner, 2026-12-22)
+
+public final class SealedManifest: FreshnessAnchor {
+    public init(path: String, context: SealingContext, keys: SealingKeyRing,
+                root: any FreshnessAnchor) throws(SealedStoreError)
+}
+    entries keyed by context subject; willReplace/didReplace each rewrite the manifest
+    (sealed, anchored by `root`); two manifest writes per document write.
 
 G.6 Test seam for Tink's vectors (internal, @testable only; never public)
 
