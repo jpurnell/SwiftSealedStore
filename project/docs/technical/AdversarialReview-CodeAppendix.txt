@@ -1,0 +1,171 @@
+SwiftSealedStore: code appendix to "SwiftSealedStore: design for adversarial review"
+==================================================================================
+
+Written 2026-12-22. Source of record: project/plans/proposals/SealedStore.md, revision 3.
+Nothing here is implemented yet except the header constants (Sources/SwiftSealedStore/SealedFormat.swift).
+Every snippet is PROPOSED code; the bytes and calls are what the review is asked to attack.
+
+----------------------------------------------------------------------------------
+A. Public API surface (proposal section 4)
+----------------------------------------------------------------------------------
+
+/// 16 bytes derived from the key, identifying which key sealed a blob.
+/// HMAC-SHA-256(key, "SwiftSealedStore key id v1"), truncated to 16 bytes.
+public struct SealingKeyID: Hashable, Sendable, CustomStringConvertible {
+    public init(for key: SymmetricKey)          // 256-bit keys only
+    public var description: String { get }      // lowercase hex, 32 characters
+}
+
+public struct SealingKeyRing: Sendable {
+    /// `active` seals; every key (active and retired) can open.
+    public init(active: SymmetricKey, retired: [SymmetricKey] = []) throws(SealedStoreError)
+    public var activeID: SealingKeyID { get }
+    public var retiredIDs: [SealingKeyID] { get }
+}
+
+/// An explicit allow-list (post-quantum rule 1): never "whatever the header says".
+public struct SealedAlgorithmPolicy: Sendable {
+    public static let aes256GCM: SealedAlgorithmPolicy      // the only value in 1.0
+}
+
+/// What a sealed blob is for. Bound into the derived key and the AAD.
+public struct SealingContext: Hashable, Sendable {
+    /// namespace, purpose: 1...64 characters from [a-z 0-9 . -]
+    /// subject: optional, any UTF-8, at most 128 bytes
+    public init(namespace: String, purpose: String, subject: String? = nil) throws(SealedStoreError)
+}
+
+public enum SealedValue {
+    public static func seal(_ plaintext: Data, context: SealingContext,
+                            keys: SealingKeyRing) throws(SealedStoreError) -> Data
+    public static func open(_ sealed: Data, context: SealingContext, keys: SealingKeyRing,
+                            policy: SealedAlgorithmPolicy = .aes256GCM,
+                            legacy: LegacyFormat? = nil) throws(SealedStoreError) -> Opened
+    public struct Opened: Sendable {
+        public let plaintext: Data
+        public let keyID: SealingKeyID
+        public let needsResealing: Bool     // opened by a retired key, or in a legacy format
+    }
+}
+
+public enum SealedFile {
+    /// nil when there is no file yet. A file that exists but cannot be opened throws.
+    public static func read(_ path: String, context: SealingContext, keys: SealingKeyRing,
+                            legacy: LegacyFormat? = nil,
+                            maxSize: Int = 16 * 1024 * 1024) throws(SealedStoreError) -> SealedValue.Opened?
+    public static func write(_ plaintext: Data, to path: String, context: SealingContext,
+                             keys: SealingKeyRing) throws(SealedStoreError)
+}
+
+public enum LegacyFormat: Sendable {
+    /// swift-crypto AES.GCM `combined` (nonce 12 || ciphertext || tag 16), optional AAD.
+    case combinedAESGCM(authenticating: Data?)
+}
+
+----------------------------------------------------------------------------------
+B. Wire format, version 1 (all integers big-endian)
+----------------------------------------------------------------------------------
+
+offset  size  field
+     0     4  magic "SEAL" = 53 45 41 4C
+     4     1  format version = 0x01
+     5     1  algorithm: 0x01 = AES-256-GCM; 0x00 and unknown values refused
+     6    16  key ID (fingerprint of the master key that was active)
+    22    32  salt (fresh random per seal)
+    54    12  nonce (fresh random per seal)
+    66     n  ciphertext
+  66+n    16  GCM tag
+
+Header = bytes 0..<66. Overhead per blob = 82 bytes. Minimum valid length = 82 (empty plaintext).
+
+----------------------------------------------------------------------------------
+C. Byte strings fed to the primitives
+----------------------------------------------------------------------------------
+
+encodedContext (length-prefixed; 1-byte lengths):
+
+    0x01                                  -- context encoding version
+    len(namespace) : UInt8, namespace     -- 1...64 ASCII bytes
+    len(purpose)   : UInt8, purpose       -- 1...64 ASCII bytes
+    0x00                                  -- no subject
+  | 0x01, len(subject) : UInt8, subject   -- subject present, 0...128 UTF-8 bytes
+                                          -- (OPEN: is an empty subject allowed, and
+                                          --  is it distinct from no subject? It is,
+                                          --  by the 0x00 / 0x01 marker.)
+
+keyID:
+
+    HMAC-SHA-256(key: masterKey, message: "SwiftSealedStore key id v1")[0..<16]
+
+HKDF info:
+
+    "SwiftSealedStore v1"  ||  header[0..<22]  ||  encodedContext
+    (ASCII, no terminator)     (magic, version,
+                                algorithm, key ID)
+
+    NOTE for reviewers: info has no length prefix on the label, and the header
+    slice is fixed-length, so the only variable part is encodedContext, which is
+    self-delimiting. Salt and nonce are not in info (salt is HKDF's salt).
+
+derived key:
+
+    HKDF-SHA256(ikm: masterKey, salt: header[22..<54], info: info, L = 32)
+
+AAD:
+
+    header[0..<66]  ||  encodedContext
+
+----------------------------------------------------------------------------------
+D. The swift-crypto calls (sketch, not final code)
+----------------------------------------------------------------------------------
+
+import Crypto
+
+// Fingerprint
+let mac = HMAC<SHA256>.authenticationCode(for: Data("SwiftSealedStore key id v1".utf8),
+                                          using: masterKey)
+let keyID = Data(mac).prefix(16)
+
+// Seal
+let salt = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }   // 32 random bytes
+let nonce = AES.GCM.Nonce()                                            // 12 random bytes
+var header = Data()            // magic, version, algorithm, keyID, salt, nonce (66 bytes)
+let info = Data("SwiftSealedStore v1".utf8) + header.prefix(22) + encodedContext
+let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: masterKey,
+                                     salt: salt, info: info, outputByteCount: 32)
+let box = try AES.GCM.seal(plaintext, using: derived, nonce: nonce,
+                           authenticating: header + encodedContext)
+let blob = header + box.ciphertext + box.tag
+
+// Open (after length, magic, version and algorithm-policy checks)
+let key = ring.key(for: headerKeyID)        // unknown ID -> error
+let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: headerSalt,
+                                     info: info, outputByteCount: 32)
+let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: headerNonce),
+                                ciphertext: blob[66..<(blob.count - 16)],
+                                tag: blob.suffix(16))
+let plaintext = try AES.GCM.open(box, using: derived,
+                                 authenticating: header + encodedContext)
+// any CryptoKitError here -> SealedStoreError.authenticationFailed (one case for all causes)
+
+// Legacy (only when the caller passed legacy:)
+let box = try AES.GCM.SealedBox(combined: blob)
+let plaintext = try AES.GCM.open(box, using: masterKey, authenticating: aad ?? Data())
+
+----------------------------------------------------------------------------------
+E. If the SHA-384 question (review doc, "Least decided" #1) is decided for SHA-384
+----------------------------------------------------------------------------------
+
+The change is confined to two lines and the version byte stays 0x01 (nothing is deployed):
+
+let mac = HMAC<SHA384>.authenticationCode(for: label, using: masterKey)    // still truncated to 16
+let derived = HKDF<SHA384>.deriveKey(inputKeyMaterial: masterKey,
+                                     salt: salt, info: info, outputByteCount: 32)
+
+----------------------------------------------------------------------------------
+F. Test seam (the most dangerous line in the package)
+----------------------------------------------------------------------------------
+
+// internal only, reachable through @testable import; never public, never SPI.
+internal static func seal(_ plaintext: Data, context: SealingContext, keys: SealingKeyRing,
+                          salt: Data, nonce: AES.GCM.Nonce) throws(SealedStoreError) -> Data
