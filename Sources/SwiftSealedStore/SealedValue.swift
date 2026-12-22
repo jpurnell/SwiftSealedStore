@@ -27,8 +27,8 @@ public enum SealedValue {
         public let keyID: SealingKeyID
         /// This seal's identity, for a freshness anchor.
         public let sealID: SealID
-        /// True when the value was sealed with a retired key: write it back under the active key
-        /// so the retired key can be removed.
+        /// True when the value was sealed with a retired key: write it back with
+        /// ``reseal(_:context:keys:asOf:)`` so the retired key can be removed.
         public let needsResealing: Bool
     }
 
