@@ -28,4 +28,15 @@ separate-agent review of the header, info layout and segment layer (design, orde
 
 - **HMAC-SHA-384:** RFC 4231, test cases 1 (section 4.2) and 2 (section 4.3), written into
   `FoundationTests.swift`. Python's stdlib gave the same values on 2026-12-22.
-- Wycheproof (HKDF-SHA384, AES-GCM) and Tink's streaming vectors arrive with the segment layer.
+- **Wycheproof** (`wycheproof/`): `hkdf_sha384_test.json` (83 tests, all used: 80 valid, 3 oversize
+  requests that must be refused) and `aes_gcm_test.json` (the cases with a 96-bit IV and no AAD,
+  which is what the segment layer uses: 64 valid and 81 invalid across 128-, 192- and 256-bit keys).
+  Copied unchanged from C2SP/wycheproof `testvectors_v1/` at commit
+  `cb2308fa39a7451e03405ef4796d62dc9924d82d` (2026-12-14), fetched 2026-12-22.
+- **Tink** (`tink/`): the eight AES-GCM-HKDF streaming vectors from tink-java
+  `src/main/java/com/google/crypto/tink/streamingaead/internal/testing/AesGcmHkdfStreamingTestUtil.java`
+  at commit `d226faed953637f803569e0e3e4e859d69a83eca`. `extract_tink_vectors.py` parses them out of
+  the Java source (run it with that file's path) and decrypts each with Python `cryptography` before
+  writing `tink_streaming_vectors.json`, so a parsing slip cannot reach the tests. One thing the
+  extraction showed: Tink's salt is as long as the *derived* key, not the input key (vector 4 has a
+  32-byte key, a 16-byte salt and a 24-byte header).
