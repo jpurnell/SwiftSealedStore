@@ -1,290 +1,387 @@
 # Design Proposal: SwiftSealedStore, shared at-rest encryption
 
-**Status:** Proposed, revision 3, 2026-12-22. Not approved. Revision 1 placed this inside SwiftSecureFileStore; the owner's answers of 2026-12-21 changed it (Section 15 records them): **a sibling package** `SwiftSealedStore`, **key IDs are fingerprints**, **a derived key per seal**, swift-crypto accepted, **SwiftIdentity has no deployed sealed blobs**, and **tvOS, watchOS and visionOS are in scope**. Revision 3 (2026-12-22): the context is a **typed `SealingContext`** (owner: "why not do the typed version now?"), and the tvOS and watchOS suites have been run (Section 3). **This is the live copy** (moved here 2026-12-22 when the package was scaffolded; SwiftSecureFileStore's copy at `aff21e4` carries a pointer here).
-**Written by:** the session managing the 12-21 releases. Claims about the four existing implementations are from reading their source on 2026-12-21; UNVERIFIED marks the rest.
-**Reads with:** `development-guidelines-project/plans/proposals/PostQuantumMigration.md` (the "Rules" list, rules 1, 2, 4, 5; the symmetric-key table); `project/plans/proposals/SwiftSecureFileStore.md` (the 1.0.0 file-mechanics design); stack-map gap `seal` (#15), capability `sealed-store`.
-**Estimate:** about 2 to 3 agent-days for the package, its Linux and Apple-platform runs, and the four migrations (UNVERIFIED guess; no migration of stored encrypted data has been timed).
+**Status:** Proposed, **revision 4**, 2026-12-22. Not approved. **This is the live copy.**
+**Written by:** the SwiftSealedStore sessions of 2026-12-21 and 2026-12-22. Claims about the existing implementations are from reading their source; UNVERIFIED marks the rest.
+**Reads with:** `development-guidelines-project/plans/proposals/PostQuantumMigration.md` (rules 1 to 9, the algorithm table, owner decision 7); `project/docs/technical/reviews/` (the outside review and its triage); `project/docs/technical/StandardConstructionsInvestigation.md` (Tink, age and the other standard constructions); stack-map gap `seal` (#15), capability `sealed-store`.
+**Estimate:** about 4 to 6 agent-days for the package (streaming and freshness anchors roughly double revision 3's scope), its Linux and Apple-platform runs, and SwiftSecureFileStore 1.2.0. The five migrations are separate. UNVERIFIED guess.
+
+## Revision history
+
+| Rev | Date | What changed | Why |
+|---|---|---|---|
+| 1 | 2026-12-21 | Sealing inside SwiftSecureFileStore; random nonces under the master key | First draft |
+| 2 | 2026-12-21 | Sibling package; fingerprint key IDs; a derived key per seal; swift-crypto | Owner's answers |
+| 3 | 2026-12-22 | Typed `SealingContext`; tvOS and watchOS suites run | Owner: "why not do the typed version now?" |
+| **4** | **2026-12-22** | **SHA-384** for HKDF and the key ID; **context and header bound in HKDF only**; **unknown key ID a distinct error**; **one segmented format** for values and streams (Tink's segment layer under our header; header and context bound in HKDF, segments without AAD); **freshness anchors** against rollback; **retired keys expire**; **VaultMCP is a consumer**; SwiftSecureFileStore 1.2.0 for streamed I/O | Outside review (`reviews/2026-12-22_outside-review_crypto-audit-v2.md`), the owner's answers to it, and `StandardConstructionsInvestigation.md`, all 2026-12-22 (Section 15) |
+
+Revision 3 is commit `85ea2f8` (`git show 85ea2f8:project/plans/proposals/SealedStore.md`).
 
 ## 1. Objective
 
-One reviewed way to encrypt a value or a whole file at rest with a symmetric key, so every package that seals local data does it the same way. The post-quantum proposal fixes the shape: **AES-256-GCM only** (symmetric; the inventory found no public-key encryption of data), a **versioned header carrying an algorithm identifier and a key ID**, **two keys live during rotation**, **each value bound to a context**, and **migration of the existing formats**.
+One reviewed way to encrypt a value or a file at rest with a symmetric key, so every package that seals local data does it the same way. The post-quantum proposal fixes the shape: **AES-256-GCM only**, a **versioned header carrying an algorithm identifier and a key ID**, **two keys live during rotation**, **each value bound to a context**, and **migration of the existing formats**. Revision 4 adds three things the outside review and the owner asked for: **large files streamed** rather than held in memory, **detection of a file rolled back** to an older valid copy, and **retired keys that stop working** after a date.
 
 **Master Plan Reference:** stack-map gap #15; post-quantum migration step 7 ("planned packages adopt from birth: sealed store #15").
 
 ## 2. Motivation
 
-**Current situation (read from source 2026-12-21).** Four packages seal data with CryptoKit or swift-crypto's `AES.GCM`, each separately:
+**Current situation (read from source 2026-12-21; VaultMCP read 2026-12-22).** Four packages seal data with `AES.GCM`, each separately; a fifth, VaultMCP, needs to and does not yet:
 
-| Package | Type | What it seals | Format | Context (AAD) | Key custody |
-|---|---|---|---|---|---|
-| swift-oauth | `EncryptedFileClientStorage` | the whole credential file | `AES.GCM` `combined` (12-byte nonce, ciphertext, 16-byte tag), no header | none | caller supplies a `SymmetricKey` |
-| SwiftMCPClient | `EncryptedFileRegistrationStore` (`RegistrationRecordStore.swift`) | the whole registration file | same `combined` | none | **the same key as the swift-oauth file** (`CredentialStoreKey`, one Keychain item) |
-| SwiftPushInbox | `AESGCMSealer` (`HistorySealer.swift`), key from `KeychainHistoryKey` | push history | same `combined` | none | Keychain, this device only |
-| SwiftIdentity | `SealingKey` | one-time-code keys, per value | `combined` as `[UInt8]` | **the subject, as AAD** | key file or Keychain bytes |
+| Package | Type | What it seals | Format | Context (AAD) | Key custody | Platforms declared |
+|---|---|---|---|---|---|---|
+| swift-oauth | `EncryptedFileClientStorage` | the whole credential file | `combined`, no header | none | caller supplies a `SymmetricKey` | macOS 14, iOS 17 |
+| SwiftMCPClient | `EncryptedFileRegistrationStore` | the whole registration file | same | none | **the same key as the swift-oauth file** (`CredentialStoreKey`) | macOS 14, iOS 17, **tvOS 17, watchOS 10** |
+| SwiftPushInbox | `AESGCMSealer` (`HistorySealer.swift`) | push history | same | none | Keychain, this device only | macOS 15, iOS 17, visionOS 1, **watchOS 10** |
+| SwiftIdentity | `SealingKey` | TOTP secrets, per value | `combined` as `[UInt8]` | the subject | key file or Keychain | macOS 14, iOS 17, visionOS 1 |
+| **VaultMCP** | none yet | the **restricted tier**: one Markdown file per document (`parent/`, `private/`: banking, insurance, credentials, medical) | n/a | n/a | not decided (its plan item 4.2: a passkey step-up) | server |
+
+The "Platforms declared" column answers the outside review's claim that no consumer runs on tvOS or watchOS: two do.
 
 **Pain points, ranked by what can go wrong:**
-1. **No header, so no key ID and no rotation.** The post-quantum inventory records "none; no key ID in the sealed form (replacing it orphans everything)" for SwiftIdentity, and "none" for the others.
-2. **Same key, no context, two files.** swift-oauth's credential file and SwiftMCPClient's registration file share a key and have no authenticated context. A ciphertext from one file opens as the other and fails only at decode (the code's own comment: "decrypted-but-undecodable means a format change"). Whether that is exploitable depends on the decoders; it is a defence the design lacks, not a demonstrated attack.
+1. **No header, so no key ID and no rotation.** Replacing a key orphans everything sealed under it.
+2. **Same key, no context, two files.** swift-oauth's and SwiftMCPClient's files share a key with no authenticated context; one opens as the other and fails only at decode.
 3. **Four copies to review.** A pen test should read one.
-4. **No algorithm control.** Nothing records which algorithm made a blob, so nothing can refuse a wrong one.
-5. **A single key seals everything it ever touches.** Random 96-bit nonces under one long-lived key hit the NIST limit of 2^32 invocations per key in a whole-file store rewritten on every change (Section 4 removes this).
-
-**Drawback of the status quo:** the post-quantum rules cannot be met by any of the four without changing its stored format, and four separate migrations are four chances to lose a user's credentials.
+4. **No algorithm control.** Nothing records which algorithm made a blob.
+5. **Nothing stops a rollback.** A file replaced by an older valid copy opens cleanly. For the vault's restricted documents that means an old banking note or a superseded credential can be put back silently.
+6. **Everything is read into memory.** The vault's restricted tier may hold scanned documents; the 16 MiB read cap and whole-file sealing do not fit them.
+7. *(Distant.)* Random 96-bit nonces under one long-lived key are bounded at 2^32 encryptions per key (NIST SP 800-38D). For these stores that bound is far off; it is a ceiling, not a near risk.
 
 ## 3. Proposed Architecture
 
-**A new sibling package, `SwiftSealedStore`.** (Owner, 2026-12-21.) SwiftSecureFileStore stays as it is: the file-mechanics layer with no external dependencies. The new package is above it.
+**A sibling package, `SwiftSealedStore`,** above SwiftSecureFileStore (file mechanics, no external dependencies) and swift-crypto (every primitive). Key custody stays with the consumers.
 
-**Package layout:**
-- Library product `SwiftSealedStore`, one target, plus a test target.
-- Dependencies: `SwiftSecureFileStore` (`from: "1.0.0"`, for locking, atomic replace and permission checks in `SealedFile`) and `swift-crypto` (`from: "5.2.0"`, the post-quantum floor; `import Crypto` is the API, Rule 5: no cryptographic algorithm is implemented in our code). `swift-docc-plugin` for docs.
-- **No SwiftKeychain.** It is 0.5.1, so it cannot appear in this package's public API (release train Rule 6) and a dependency on it would stop this package at 0.x. Key custody stays with the consumers (Section 3.1).
-- **Platforms: macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux.** The owner asked for tvOS, watchOS and visionOS. SwiftSecureFileStore declares only macOS 14, iOS 17 and visionOS 1 today, and `SealedFile` needs it everywhere. **Checked 2026-12-21 (step 1 of the work, done):**
-  - **Compiles for the tvOS, watchOS and visionOS simulator SDKs** (`xcodebuild build -scheme SwiftSecureFileStore`, no source change): all three `BUILD SUCCEEDED`.
-  - **Runs on visionOS:** the full suite, 42 tests, passes on the Apple Vision Pro simulator.
-  - **Runs on tvOS and watchOS too (2026-12-22):** the runtimes (tvOS 27.2, watchOS 27.2) were installed but no devices existed; I created two (an Apple TV 4K and an Apple Watch Series 12) and ran `xcodebuild test`: **42 of 42 pass on each**. So the file locking, atomic replace and permission checks have now run on all five Apple platforms and Linux.
-  - **Linux (Starscream, Swift 6.4.3): 40 of 40 pass** after one fix. The first run failed one test, `durableSync calls the full-fsync path, and on success does not fall back`: its non-Darwin branch asserted that plain `fsync` was *not* called, but on Linux plain `fsync` is the whole durability promise. The library was right and the test was wrong; it had never been run on Linux. Fixed in `AtomicReplaceTests.swift` (uncommitted).
-  - **Consequence:** SwiftSecureFileStore needs a **1.1.0** that adds `.tvOS(.v17)` and `.watchOS(.v10)` to its `platforms`, plus the test fix. Additive; no API change. The platform declaration is what lets a dependent package declare those platforms at all.
+**Package layout:** library product `SwiftSealedStore`, one target, a test target. Dependencies: `SwiftSecureFileStore` **`from: "1.2.0"`** (new: streamed read and replace, Section 9), `swift-crypto` `from: "5.2.0"`, `swift-docc-plugin`. **No SwiftKeychain** (0.5.1; release train Rule 6).
+
+**Platforms: macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux** (owner, confirmed again 2026-12-22: "it's free and useful"). SwiftSecureFileStore's 42 tests pass on all five Apple simulators and its 40 on Linux (2026-12-22).
 
 **Files (Sources/SwiftSealedStore/):**
-- `SealedFormat.swift`: header layout, parse and write (Section 4).
-- `SealingKeyRing.swift`: one active key, any number of retired keys, keyed by fingerprint.
-- `SealedValue.swift`: `seal` and `open`.
-- `SealedFile.swift`: read and write a sealed file through `SecureFileStore.read` and `.replace`.
-- `LegacyFormat.swift`: the opt-in reader for the three existing formats that need one (Section 6).
-- `SealedStoreError.swift`: a **new error type** (a new case on a public enum breaks callers' exhaustive switches).
-- `SwiftSealedStore.docc/` with `SealingGuide.md` (Section 16).
+- `SealedFormat.swift`: the 65-byte header; parse and write.
+- `SealingKeyID.swift`, `SealingKeyRing.swift`: fingerprints; the active key and retired keys with expiry.
+- `SealingContext.swift`: the typed context and its encoding.
+- `SealedValue.swift`: seal, open, reseal in memory.
+- `SealedSegments.swift`: the segment layer (Tink's, exactly), shared by values and streams; `SealedStreamWriter` and `SealedStreamReader`.
+- `SealedFile.swift`: whole-file and streamed files through SwiftSecureFileStore, with an optional freshness anchor.
+- `FreshnessAnchor.swift`: the protocol a consumer implements to detect rollback (Section 4.4).
+- `SealedHeader.swift`: an **unauthenticated** peek at a blob's format, algorithm and key ID, for finding blobs a retired key still holds.
+- `LegacyFormat.swift`: the opt-in reader for the three deployed legacy formats.
+- `SealedStoreError.swift`: the package's own error type (Section 4.6).
+- `SwiftSealedStore.docc/SealingGuide.md` (Section 16).
 
 ### 3.1 Key custody is not here
 
-Where a key lives is the application's decision (swift-oauth's own documentation says so, and a key beside the file protects nothing). The package takes a `SealingKeyRing` built from `SymmetricKey` values the caller loads. The Keychain-backed sources stay where they are (`CredentialStoreKey` in SwiftMCPClient, `KeychainHistoryKey` in SwiftPushInbox); they hand the package a key.
+Where a key lives is the application's decision. The package takes a `SealingKeyRing` built from `SymmetricKey` values the caller loads (`CredentialStoreKey`, `KeychainHistoryKey`, a key file, or for VaultMCP whatever its unlock design produces). The same holds for a freshness anchor's storage: the package defines the protocol; the consumer stores the anchor somewhere the attacker it fears cannot write.
 
 ## 4. API Surface
 
-```swift
-/// 16 bytes derived from the key, identifying which key sealed a blob.
-/// HMAC-SHA-256(key, "SwiftSealedStore key id v1"), truncated to 16 bytes.
-public struct SealingKeyID: Hashable, Sendable, CustomStringConvertible {
-    public init(for key: SymmetricKey)          // 256-bit keys only
-    public var description: String { get }      // lowercase hex, 32 characters
-}
+The full API, byte strings and swift-crypto calls are in `project/docs/technical/AdversarialReview-CodeAppendix.txt` (revision 4 section). In outline:
 
+```swift
+public struct SealingKeyID: Hashable, Sendable, CustomStringConvertible    // HMAC-SHA-384, first 16 bytes
+public struct RetiredSealingKey: Sendable {
+    public init(_ key: SymmetricKey, notAfter: Date? = nil)                 // nil = no expiry
+}
 public struct SealingKeyRing: Sendable {
-    /// `active` seals; every key (active and retired) can open.
-    public init(active: SymmetricKey, retired: [SymmetricKey] = []) throws(SealedStoreError)
+    public init(active: SymmetricKey, retired: [RetiredSealingKey] = []) throws(SealedStoreError)
     public var activeID: SealingKeyID { get }
     public var retiredIDs: [SealingKeyID] { get }
 }
-
-/// An explicit allow-list (post-quantum rule 1): never "whatever the header says".
 public struct SealedAlgorithmPolicy: Sendable {
-    public static let aes256GCM: SealedAlgorithmPolicy      // the only value in 1.0
+    public static let aes256GCM: SealedAlgorithmPolicy          // algorithm 0x01 only
 }
-
-/// What a sealed blob is for. Authenticated and bound into the derived key, so a blob sealed
-/// for one context opens for no other.
 public struct SealingContext: Hashable, Sendable {
-    /// `namespace`: the owning package, `purpose`: what is sealed. Both are 1...64 characters from
-    /// `a-z 0-9 . -` (so `"swift-oauth"`, `"client-storage"`); anything else throws. `subject` is an
-    /// optional per-value discriminator (a user or connection), any UTF-8, at most 128 bytes.
     public init(namespace: String, purpose: String, subject: String? = nil) throws(SealedStoreError)
 }
+public struct SealID: Hashable, Sendable                        // the seal's 32-byte salt; public, not secret
 
 public enum SealedValue {
-    public static func seal(_ plaintext: Data, context: SealingContext,
-                            keys: SealingKeyRing) throws(SealedStoreError) -> Data
+    public static func seal(_ plaintext: Data, context: SealingContext, keys: SealingKeyRing) throws(SealedStoreError) -> Data
     public static func open(_ sealed: Data, context: SealingContext, keys: SealingKeyRing,
-                            policy: SealedAlgorithmPolicy = .aes256GCM,
-                            legacy: LegacyFormat? = nil) throws(SealedStoreError) -> Opened
-    public struct Opened: Sendable {
-        public let plaintext: Data
-        public let keyID: SealingKeyID
-        public let needsResealing: Bool     // opened by a retired key, or in a legacy format
-    }
+                            policy: SealedAlgorithmPolicy = .aes256GCM, legacy: LegacyFormat? = nil,
+                            asOf now: Date = Date()) throws(SealedStoreError) -> Opened
+    public static func reseal(_ sealed: Data, context: SealingContext, keys: SealingKeyRing,
+                              legacy: LegacyFormat? = nil, asOf now: Date = Date()) throws(SealedStoreError) -> Data
+    public struct Opened: Sendable { plaintext: Data; keyID: SealingKeyID; sealID: SealID; needsResealing: Bool }
 }
+
+public enum SealedHeader {
+    /// Unauthenticated: reads format, algorithm and key ID without a key. For inventory only.
+    public static func peek(_ prefix: Data) throws(SealedStoreError) -> Summary
+}
+
+public protocol FreshnessAnchor: Sendable {
+    func state(for context: SealingContext) throws -> AnchorState?        // nil: never written
+    func willReplace(_ context: SealingContext, with next: SealID) throws  // records `pending`
+    func didReplace(_ context: SealingContext, with next: SealID) throws   // `current = next`, clears `pending`
+    func didRemove(_ context: SealingContext) throws
+}
+public struct AnchorState: Sendable, Equatable { public var current: SealID; public var pending: SealID? }
 
 public enum SealedFile {
-    /// `nil` when there is no file yet. A file that exists but cannot be opened throws.
     public static func read(_ path: String, context: SealingContext, keys: SealingKeyRing,
-                            legacy: LegacyFormat? = nil,
-                            maxSize: Int = 16 * 1024 * 1024) throws(SealedStoreError) -> SealedValue.Opened?
-    public static func write(_ plaintext: Data, to path: String, context: SealingContext,
-                             keys: SealingKeyRing) throws(SealedStoreError)
+                            anchor: (any FreshnessAnchor)? = nil, legacy: LegacyFormat? = nil,
+                            maxSize: Int = 16 * 1024 * 1024, asOf now: Date = Date()) throws(SealedStoreError) -> SealedValue.Opened?
+    public static func write(_ plaintext: Data, to path: String, context: SealingContext, keys: SealingKeyRing,
+                             anchor: (any FreshnessAnchor)? = nil) throws(SealedStoreError)
+    public static func writeStream(to path: String, context: SealingContext, keys: SealingKeyRing,
+                                   anchor: (any FreshnessAnchor)? = nil) throws(SealedStoreError) -> SealedStreamWriter
+    public static func readStream(_ path: String, context: SealingContext, keys: SealingKeyRing,
+                                  anchor: (any FreshnessAnchor)? = nil, asOf now: Date = Date()) throws(SealedStoreError) -> SealedStreamReader?
 }
+public final class SealedStreamWriter { func write(_ chunk: Data) throws(SealedStoreError); func finish() throws(SealedStoreError) }
+public final class SealedStreamReader { func next() throws(SealedStoreError) -> Data?   /* nil only after the final segment authenticates */ }
 ```
 
-### 4.1 A derived key for every seal (owner decision)
+### 4.1 A derived key for every seal (owner decision; hash and binding changed in revision 4)
 
-The ring's key is a **master key**, never used to encrypt directly. Each `seal` draws a fresh 32-byte random salt and derives a one-use encryption key:
+The ring's key is a **master key**, never used to encrypt directly. Each seal draws a fresh 32-byte salt and derives a one-use key:
 
-`encryptionKey = HKDF-SHA256(ikm: masterKey, salt: salt, info: "SwiftSealedStore v1" ‖ header-through-key-ID ‖ encodedContext, outputByteCount: 32)`
+`sealKey = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: "SwiftSealedStore v1" ‖ header[0..<33] ‖ encodedContext, outputByteCount: 32)`
 
-**`encodedContext`** is unambiguous by construction: `0x01`, a 1-byte length and the namespace, a 1-byte length and the purpose, then `0x00` (no subject) or `0x01`, a 1-byte length and the subject. Length-prefixing means `("a", "b:c")` and `("a:b", "c")` can never encode alike, which a concatenated string (`"totp-key:" + subject`) cannot promise.
+**SHA-384, not SHA-256** (revision 4): the portfolio rules call for SHA-384/512 in new formats where we control both ends, and the owner's 2026-12-07 decision says the same. Nothing is deployed, so this costs nothing on disk. Independent vectors exist (Wycheproof `hkdf_sha384_test.json`, 83 tests). The key ID uses HMAC-SHA-384 for the same reason (Section 4.2).
 
-Consequences:
-- **No invocation limit.** The NIST 2^32 bound for random 96-bit nonces applies per encryption key; each derived key is used once, so the bound never binds, however often a file is rewritten and however long the master key lives. This closes pain point 5 and removes the "rotate before 2^32" advice.
-- **Context is bound twice:** into the derived key (a blob for another context cannot even derive the right key) and into the AAD.
-- A master key that leaks one derived key does not expose the master.
-- Cost: one HKDF per seal or open (microseconds) and 32 more bytes per blob.
-- The 12-byte nonce is still random and still written, so the blob stays a standard AES-GCM construction that any independent implementation can open given the derived key.
+**`encodedContext`** is `0x01`, a 1-byte length and the namespace, a 1-byte length and the purpose, then `0x00` (no subject) or `0x01`, a 1-byte length and the subject. Namespace and purpose: 1 to 64 characters from `a-z 0-9 . -`. Subject: 0 to 128 UTF-8 bytes. Length-prefixing means `("a", "b:c")` and `("a:b", "c")` never encode alike.
 
-### 4.2 Wire format, version 1
+**Everything is bound in the derivation; segments carry no AAD** (revision 4). Every header byte except the salt is in the HKDF info, and the salt is the HKDF salt, so any change to the header or the context derives a different key (or, for the nonce prefix, a different nonce) and every tag fails. This follows the outside review's finding 3.3 (bind the context once, in the key) and goes one step further, as Tink's streaming design does: with the header in the info as well, the segments need no AAD at all, which is what lets Tink's published vectors test the segment layer (Section 4.3).
 
-All integers big-endian. **Fixed header of 66 bytes**, then ciphertext, then the 16-byte tag. Overhead per blob is 82 bytes.
+**Why keep the derived key**, given its first reason (the nonce bound) is distant: it is now the single place the header and context are bound; a leaked one-use key exposes one blob, not the master; and streaming needs a per-stream key anyway.
 
-| Offset | Size | Field |
-|---|---|---|
-| 0 | 4 | magic `SEAL` (`53 45 41 4C`) |
-| 4 | 1 | format version `0x01` |
-| 5 | 1 | algorithm `0x01` = AES-256-GCM (`0x00` and unknown values refused) |
-| 6 | 16 | key ID (the fingerprint of the master key that was active) |
-| 22 | 32 | salt |
-| 54 | 12 | nonce |
-| 66 | n | ciphertext |
-| 66+n | 16 | tag |
+### 4.2 Key ID and key ring
 
-**Authenticated data** = header bytes 0 through 65, followed by `encodedContext` (Section 4.1). The context is not stored; a mismatch is indistinguishable from a wrong key and is reported as one `authenticationFailed`. A header edit (algorithm, key ID, salt, nonce, version) changes either the derived key or the AAD, so it fails the open.
+`SealingKeyID = HMAC-SHA-384(key: masterKey, message: "SwiftSealedStore key id v1")[0..<16]`. 128 bits; the ring refuses two keys with one ID. The outside review (3.2) found this adequate. **Keys must be random 256-bit values**, not derived from a password: the fingerprint and the GCM tag each let an attacker with a file test a guessed weak key offline.
 
-**Key ID as a fingerprint (owner decision).** The ID is derived, so two different keys cannot share one and a ring built from the wrong key is detected at construction (a duplicate fingerprint is refused). It is derived with HMAC under a fixed label, not by hashing the key bare, so it cannot double as a key-confirmation oracle for other uses of the same key. **Keys must be random 256-bit values, not derived from a password:** a fingerprint in the clear would let an attacker with the file test a guessed low-entropy key offline (the GCM tag already allows that test, so this is no new weakness, but the guide says it).
+**Retired keys expire (revision 4, owner decision).** A `RetiredSealingKey` carries an optional `notAfter` date. Opening a blob whose key ID names a retired key past its `notAfter` fails with `retiredKeyExpired(keyID)`; the active key never expires. Notes:
+- The check uses the device clock (`asOf`, defaulting to now). Setting the clock back delays expiry; it cannot make an expired key work early. Documented, not defended.
+- Expiry stops *use*; **removal** is the caller dropping the key from the ring. The package makes removal safe to do: `Opened.needsResealing` is true for any blob opened with a retired key, `reseal` rewrites it under the active key, and `SealedHeader.peek` lists which key each stored blob uses without decrypting, so a consumer can confirm nothing still needs a retired key before dropping it.
+- This parallels post-quantum rule 3 (interim algorithms carry a removal date and fail closed after it), applied to keys.
+
+### 4.3 The wire format: one segmented format for values and streams (revised after the investigation)
+
+`StandardConstructionsInvestigation.md` found that no standard format meets rules 1 and 5, and that the right construction is **STREAM** (Hoang, Reyhanitabar, Rogaway, Vizár, 2015) in the exact form **Tink's AES-GCM-HKDF streaming** uses. Revision 4 therefore has **one format**: a value is a short stream held in memory; a file may be written and read segment by segment. Nothing is deployed, so revision 3's separate single-value layout is dropped rather than kept beside it.
+
+**Header, 65 bytes, all integers big-endian:**
+
+| Offset | Size | Field | Bound by |
+|---|---|---|---|
+| 0 | 4 | magic `SEAL` (`53 45 41 4C`) | HKDF info |
+| 4 | 1 | format `0x01` | HKDF info |
+| 5 | 1 | algorithm `0x01` = AES-256-GCM segments, HKDF-SHA384 (`0x00` and unknown values refused) | HKDF info |
+| 6 | 16 | key ID (fingerprint of the master key) | HKDF info |
+| 22 | 4 | segment size, in ciphertext bytes (written as 65,536) | HKDF info |
+| 26 | 7 | nonce prefix, random | HKDF info and every nonce |
+| 33 | 32 | salt, random (also the `SealID`) | HKDF salt |
+| 65 | | segments | |
+
+**Segments, Tink's layer exactly:**
+- Segment *i* is `AES.GCM.seal(chunk, using: sealKey, nonce: prefix ‖ be32(i) ‖ last, authenticating: empty)`, written as ciphertext ‖ 16-byte tag; `last` is `0x01` on the final segment and `0x00` otherwise.
+- Segment 0 holds at most `segmentSize − 65 − 16` plaintext bytes; later segments at most `segmentSize − 16`. Every segment but the last is full. Only segment 0 may be empty (an empty plaintext is one empty final segment). At most 2^32 segments.
+- A reader releases a segment's plaintext only after its tag verifies, and reports the end only after a segment flagged final verifies: a stream cut at a boundary, a dropped, duplicated, reordered or swapped segment, or a misplaced final flag all fail `authenticationFailed`.
+- The reader accepts only the segment size this version writes (65,536); an internal test seam accepts others so Tink's vectors (segment sizes 64 to 128) can run.
+
+**Sizes.** A 5-byte value is 65 + 5 + 16 = 86 bytes. Overhead is 81 bytes, plus 16 per further 65,520 bytes.
+
+**The nonce prefix stays random** although the key is one-use (outside review 3.6): if the salt source ever repeated, the prefix still keeps nonces apart. (The review's other reason, that CryptoKit cannot take a chosen nonce, is not right: `AES.GCM.seal` takes `nonce:`.)
+
+**Two ways in.** `SealedValue` seals and opens whole values in memory (bounded by the 16 MiB default cap on reads). `SealedFile.writeStream` and `readStream` move a file a segment at a time; a stream is written to a temporary file in the same directory and moved into place with the same atomic replace as a whole file, so a reader never sees half a stream at the final path.
+
+**Key commitment (owner question 15.15).** AES-GCM is not key-committing; the outside review judged commitment unnecessary for single-owner rings. If wanted, the AWS Encryption SDK v2 pattern costs one more HKDF output and 32 header bytes: a commitment value derived from the same inputs under a separate label, stored in the header and compared in constant time before any segment is opened. It cannot be added later without a new format version, which is why it is asked now.
+
+### 4.4 Freshness anchors: detecting rollback (new in revision 4)
+
+**The problem.** A sealed file replaced by an older valid copy, sealed for the same context under a key still in the ring, authenticates. No format change can detect that: the old file is genuine. Detection needs a record of which seal is current, kept somewhere the attacker cannot write.
+
+**Why not a counter in the subject** (the outside review's recommendation 4.2): the reader must rebuild the exact context to open a blob, so it must already know the counter, and that knowledge has to live in a store the attacker cannot write. Once that store exists, the counter in the subject adds nothing, and without it the scheme fails silently: a reader that tries "the latest counter it can find" opens the rolled-back file. A timestamp in the subject has the same flaw.
+
+**The design.** Every seal already carries a unique, authenticated 32-byte salt; revision 4 names it the `SealID`. A consumer that cares about rollback passes a `FreshnessAnchor`, its own small store of "the current SealID for this context" (Keychain on Apple platforms, a row in a database the attacker cannot reach, a server). Then:
+
+- **Write:** `willReplace(context, next)` records `pending = next`; the file is atomically replaced; `didReplace(context, next)` sets `current = next` and clears `pending`.
+- **Read:** after the blob authenticates, its `SealID` must equal the anchor's `current` or `pending`; otherwise the read fails with `staleFile`. `pending` makes a crash between the replace and the anchor update read as success, not as a false rollback.
+- **Delete detection:** an anchor with a `current` and no file fails with `missingFile` rather than reading as "no data yet".
+- **No anchor, no check:** passing none keeps revision 3's behaviour, and the guide says plainly what that does not defend.
+
+**Many files under one anchor.** VaultMCP will seal many documents; an anchor entry per document may not fit its store. The pattern for that case is a **sealed manifest** (path to SealID), itself one anchored file: one trusted entry covers the whole set. Revision 4 documents the pattern and lets the consumer build the manifest from `SealedFile` and `SealID`; a `SealedManifest` type joins the package when VaultMCP's restricted-tier design (its items 4.1 and 4.2) fixes what it needs. **Owner question 15.12.**
+
+**What anchors do not defend:** an attacker who can write the anchor's store too, or a restore of the whole device from a backup that carries both (Keychain items marked "this device only" are not restored to another device, UNVERIFIED for every backup path).
+
+### 4.5 Opening, in order
+
+1. Length at least 81 bytes; magic `SEAL`; format `0x01`; algorithm in the policy; segment size the one this version writes. Otherwise `unsupportedFormat` or `algorithmNotAllowed`.
+2. Look up the key ID. Not in the ring: `unknownKeyID(id)` (revision 4: a distinct error; the ID is public, so naming it leaks nothing, outside review 3.5). A retired key past `notAfter`: `retiredKeyExpired(id)`.
+3. Derive the key; open segment by segment. Any failure here (wrong key, wrong context, edited header, edited ciphertext or tag, a segment dropped, repeated or out of order, a stream cut short): **`authenticationFailed`**, one case for all of them.
+4. With an anchor: compare the `SealID`. Mismatch: `staleFile`.
+5. A blob not starting `SEAL`, or one that starts `SEAL` and fails step 3: tried as legacy **only if** the caller passed `legacy:`; then `needsResealing = true`.
+
+### 4.6 Errors
+
+`SealedStoreError`, a new type (a new case on SwiftSecureFileStore's public `FileStoreError` would break its callers' exhaustive switches): `invalidKey` (not 256-bit), `duplicateKey`, `invalidContext`, `unsupportedFormat`, `algorithmNotAllowed`, `unknownKeyID(SealingKeyID)`, `retiredKeyExpired(SealingKeyID)`, `authenticationFailed`, `tooLarge`, `staleFile`, `missingFile`, `anchorFailed`, `fileStore(FileStoreError)`. No case carries plaintext, a key, a derived key or a salt in its description.
 
 ## 5. MCP Schema
 
-N/A. A Swift library with no tool surface; secrets must not pass through an AI tool call.
+N/A. A Swift library; secrets must not pass through an AI tool call.
 
 ## 6. Migration of the existing formats
 
-Each existing format is `AES.GCM.combined` with no header. A legacy blob is recognised by **not** starting with the magic and **only when the caller passes `legacy:`**. Opening a legacy blob is opt-in per call, returns `needsResealing = true`, and the caller writes back in format 1. No automatic downgrade: when a store's legacy window has closed, a legacy blob is `unsupportedFormat`. `LegacyFormat.combinedAESGCM(authenticating: Data?)` carries what the old reader did. A legacy blob whose first four bytes are `SEAL` (probability 2^-32 for a random nonce) is tried as format 1 first and as legacy if that fails and `legacy:` was passed.
+Each existing format is `AES.GCM.combined` with no header. A legacy blob opens **only when the caller passes `legacy:`**, returns `needsResealing = true`, and the caller writes it back in the sealed format. When a store's legacy window has closed, a legacy blob is `unsupportedFormat`. During the window the consumer's existing key is both the master key for new blobs and the raw AES-GCM key for old ones; it is only ever used raw to **decrypt**, never to encrypt, which is acceptable and is now written down.
 
-| # | Consumer | Change | Context | Legacy path |
-|---|---|---|---|---|
-| 1 | swift-oauth `EncryptedFileClientStorage` | write format 1; public `init(url:key:)` kept (the `SymmetricKey` becomes the master key); a key-ring initializer added | `(swift-oauth, client-storage)` | yes: `.combinedAESGCM(authenticating: nil)` |
-| 2 | SwiftMCPClient `EncryptedFileRegistrationStore` | same, with the key still from `CredentialStoreKey` | `(swiftmcpclient, registration-store)` (differs from #1, which fixes pain point 2 on the next write) | yes |
-| 3 | SwiftPushInbox `AESGCMSealer` | a new conformance behind the existing `HistorySealer` seam; `PlainSealer` for a phone is untouched | `(swiftpushinbox, history)` | yes (the Mac history file) |
-| 4 | SwiftIdentity `SealingKey` | seal per value; context `(swiftidentity, totp-key, subject)` | the subject, now a typed field | **none**: the owner confirmed no deployed sealed blobs, so this is a replacement |
+| # | Consumer | Change | Context | Legacy path | Anchor |
+|---|---|---|---|---|---|
+| 1 | swift-oauth `EncryptedFileClientStorage` | the sealed format; `init(url:key:)` kept; a key-ring initializer added | `(swift-oauth, client-storage)` | yes | consumer's choice; the guide recommends one |
+| 2 | SwiftMCPClient `EncryptedFileRegistrationStore` | same, key still from `CredentialStoreKey` | `(swiftmcpclient, registration-store)` | yes | as #1 |
+| 3 | SwiftPushInbox `AESGCMSealer` | a new conformance behind `HistorySealer` | `(swiftpushinbox, history)` | yes | optional |
+| 4 | SwiftIdentity `SealingKey` | seal per value | `(swiftidentity, totp-key, subject)` | **none**: no deployed blobs (owner, 2026-12-22) | n/a (values in its own store) |
+| **5** | **VaultMCP restricted tier** | **new**: restricted documents sealed at rest, large ones streamed | `(vaultmcp, restricted-document, <document path>)` (provisional) | none: nothing sealed today | **yes**, through a sealed manifest (Section 4.4) |
 
-**Order:** #3 first (lowest stakes, proves the path on a real consumer), then #4 (no data at risk), then #1 and #2 in one coordinated window (they share a key and a Keychain item, and their contexts diverge at once). **Each is a release of its own package with its own change; this proposal does not perform them.** For #4 a check is needed that changing `SealingKey`'s sealed form is not a breaking change to SwiftIdentity's public API (UNVERIFIED; its `SealingKey` is public).
+**Order:** #3 first, then #4, then #1 and #2 together. **#5 follows VaultMCP's own restricted-tier decisions** (its plan items 4.1, on-disk shape, and 4.2, the unlock that must yield or release the key); its needs shape this package's 0.x API now, but its adoption is its own release. Each migration is a release of its own package; this proposal performs none.
 
-**Real consumer for SwiftSealedStore's 1.0 (Rule 5):** the first migration that ships, most likely #3 (SwiftPushInbox) or #1 (swift-oauth). The package stays 0.x until one of them resolves the tag from a clean resolve and passes its own tests.
+**Real consumer for 1.0 (Rule 5):** the first migration that ships, most likely #3. The package stays 0.x until one resolves the tag from a clean resolve and passes its own tests. Because VaultMCP is the only consumer of streaming and anchors-with-manifest, those parts should also have VaultMCP's resolve before 1.0 (owner question 15.13).
 
 ## 7. Source & API Compatibility
 
-- **SwiftSecureFileStore is unchanged** unless Section 3's platform check shows tvOS or watchOS needs fixes; then it gets an additive 1.1.0 (new platform declarations, no API change).
-- SwiftSealedStore is a new package: no existing callers. Consumers adopt one at a time, each additively (a new initializer next to the old).
-- Rule 6: no 0.x type in the public API; `SymmetricKey` is swift-crypto's (5.x).
-- Pre-1.0 until the first real consumer passes; then 1.0 under the release train's gates.
+- **SwiftSecureFileStore 1.2.0** gains streamed read and replace (Section 9), additively. Its existing API is unchanged.
+- SwiftSealedStore is new: no existing callers. Consumers adopt one at a time, each additively.
+- Rule 6: no 0.x type in the public API.
 
 ## 8. Backend Abstraction
 
-N/A. One AES-GCM pass and one HKDF per operation at the sizes involved; swift-crypto is the only backend, on every platform (CryptoKit-backed on Apple platforms).
+N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple platforms, BoringSSL on Linux).
 
 ## 9. Dependencies
 
-**Internal:** SwiftSecureFileStore 1.x. **External:** `swift-crypto` `from: "5.2.0"` (owner-accepted 2026-12-21), `swift-docc-plugin`. UNVERIFIED: that swift-crypto 5.2.0 builds on tvOS and watchOS with Swift 6.2 manifests (it supports them to my knowledge; confirm in step 1).
+**Internal:** SwiftSecureFileStore **1.2.0** (new, additive): a streamed atomic replace (create a 0600 temporary file in the target's directory, write in chunks, full fsync, rename over the target under the existing lock) and a streamed read (the existing permission and ownership checks, then bounded reads). Today it offers only whole-`Data` `read` and `replace` (checked 2026-12-22). **External:** `swift-crypto` `from: "5.2.0"`, `swift-docc-plugin`.
 
 ## 10. Test Strategy
 
-**Reference truth (independent of our code):**
-1. **NIST AES-GCM known-answer vectors** (SP 800-38D / the McGrew and Viega specification test cases with 256-bit keys and AAD): the sealing step, given a fixed derived key and nonce through an internal test seam, must reproduce the published ciphertext and tag. Values are copied from the published vectors into fixtures with the source recorded, not written from memory.
-2. **HKDF-SHA256 test vectors from RFC 5869** for the derivation step.
-3. **A cross-implementation fixture:** Python's `cryptography` package (`HKDF`, `AESGCM`) produces format-1 blobs with this proposal's header, salt, info and AAD layout; the package must open them, and the package's blobs must open in Python. This is what catches a layout or AAD bug that a self-consistent round trip cannot.
-4. **Legacy fixtures:** a blob from each of the three legacy implementations (run the real code at the commit before migration, record the bytes), opened through `LegacyFormat` and resealed.
+**Reference truth, independent of our code:**
+1. **AES-GCM known-answer vectors** under a fixed key and nonce through an internal seam: Wycheproof `aes_gcm_test.json`, filtered to 96-bit IVs (swift-crypto refuses shorter nonces), and the NIST SP 800-38D cases with 256-bit keys.
+2. **HKDF-SHA384 vectors:** Wycheproof `testvectors_v1/hkdf_sha384_test.json` (83 tests; confirmed 2026-12-22). RFC 5869 has SHA-256 vectors only.
+3. **HMAC-SHA-384 vectors** for the key ID: RFC 4231 test cases and Wycheproof `hmac_sha384_test.json`.
+4. **A Python `cryptography` oracle** that produces and opens sealed values and multi-segment streams from this specification; the package must open its output and it must open the package's. Fixtures record the script that made them.
+5. **Legacy fixtures** from the real legacy code at the commit before each migration.
+6. **Tink's AES-GCM-HKDF streaming vectors** (tink-java `AesGcmHkdfStreamingTestUtil.java`) for the segment layer: the test derives Tink's key with Tink's HKDF and passes it, the prefix and the segment size to the internal segment seam; the ciphertext must match byte for byte.
 
-**Validation trace (required).** Master key 32 bytes `00 01 02 ... 1F`, context `(namespace "test", purpose "ctx", no subject)`, plaintext `"hello"`, salt 32 bytes `C0...DF`, nonce 12 bytes `A0...AB`. Expected: header `53 45 41 4C 01 01`, then the key ID (HMAC-SHA-256 of that key under the label, first 16 bytes), the salt and nonce, then the ciphertext and tag. **The key ID, derived key, ciphertext and tag are computed once with the independent Python implementation and recorded in the fixture together with the script that produced them; they are not written into this proposal because they would be invented.** The test asserts the whole blob byte for byte.
+**Validation trace (required).** Master key `00 01 … 1F`, context `(test, ctx)`, plaintext `"hello"`, salt `C0 … DF`, nonce `A0 … AB`: the whole blob, byte for byte, computed by the Python oracle and recorded with its script. Not written here: it would be invented.
 
 **Categories:**
-- **Golden path:** round trip at 0 bytes, 1 byte, 1 MiB; the 16 MiB cap; a context with an empty, over-64-character or out-of-charset namespace or purpose, or a subject over 128 bytes, refused at construction; `encodedContext` golden bytes for four contexts, and the ambiguity pair `("a", "b:c")` versus `("a:b", "c")` encoding differently.
-- **Tampering:** flip each byte of the header, salt, nonce, ciphertext and tag; each must throw and never return plaintext. Truncation at every offset.
-- **Context binding:** a blob for context A refuses context B; **a blob from #1's file refuses to open as #2's** (pain point 2 as a test).
-- **Key ring:** open with a retired key (`needsResealing == true`); unknown key ID; swapping the header's key ID fails; a non-256-bit key refused; a ring with a duplicate key refused.
-- **Derived-key property:** 100,000 seals of one plaintext give 100,000 distinct salts and distinct ciphertexts (a sanity check, not a proof); two seals never share a derived key.
-- **Algorithm policy:** algorithm `0x00` and `0x02` refused; a header claiming an algorithm the policy does not list is refused.
-- **Legacy:** each fixture; refused when `legacy:` is nil; the `SEAL`-prefixed collision case.
-- **Files:** atomic replace through `SecureFileStore`; a 0o644 file refused by the existing permission check; two writers under the lock; a file that does not exist reads as `nil`, one that is corrupt throws.
-- **Platforms:** macOS, iOS, tvOS, watchOS and visionOS simulators build and run the suite; Linux on Starscream (release train item 20; `~/starscream-env.sh` was missing on this Mac on 2026-12-18, verify the procedure).
-- **No secret in the record:** a planted-secret test: no plaintext, master key, derived key or salt in any diagnostic event or error description.
+- **Values:** round trip at 0 bytes, 1 byte, 1 MiB; the 16 MiB cap; context validation; `encodedContext` golden bytes; the `("a", "b:c")` / `("a:b", "c")` pair.
+- **Tampering:** flip each header, ciphertext and tag byte; truncate at every offset; each fails with `authenticationFailed` (or `unsupportedFormat` before the key step) and never returns plaintext.
+- **Context binding:** a blob for A refuses B; #1's file refuses to open as #2's.
+- **Key ring:** a retired key opens with `needsResealing`; `unknownKeyID` names the ID; an expired retired key fails `retiredKeyExpired` at `notAfter` + 1 s and opens at `notAfter` − 1 s (clock injected); the active key never expires; non-256-bit and duplicate keys refused; `reseal` moves a blob to the active key; `SealedHeader.peek` reports the key ID of a sealed blob and refuses anything else.
+- **Segments and streams:** round trip at 0 bytes, 1 byte, exactly one segment, one segment + 1 byte, many segments, through both `SealedValue` and the stream types (same bytes for the same inputs); truncation at every segment boundary and mid-segment; a dropped, duplicated, reordered or swapped segment; the final flag on a non-final segment; a segment spliced from another stream under the same key; the reader releases nothing from a segment before it authenticates; memory stays bounded for a stream larger than the 16 MiB cap.
+- **Anchors:** current matches; pending matches (crash simulated between replace and `didReplace`); an older valid file fails `staleFile`; anchored but missing fails `missingFile`; no anchor, no check; an anchor whose store throws fails `anchorFailed` and returns no plaintext.
+- **Algorithm policy:** `0x00`, `0x02` and unknown values refused.
+- **Legacy:** each fixture; refused without `legacy:`; the `SEAL`-prefixed collision case.
+- **Files:** atomic replace for whole and streamed files; a 0644 file refused; two writers under the lock.
+- **Platforms:** the five Apple simulators and Linux on Starscream.
+- **No secret in the record:** a planted-secret test over every diagnostic and error description.
 
 ## 11. Architecture Decision Review
 
-- [ ] New package: its ADR log starts with this decision: **"Sealing is its own package above SwiftSecureFileStore, not part of it."**
-- [ ] ADR: **"One derived key per seal (HKDF with a stored salt); the ring's keys are master keys."**
-- [ ] ADR: **"Key IDs are fingerprints."**
-- Supersedes nothing in SwiftSecureFileStore (its "no external dependencies" statement stays true). Implements post-quantum rules 1, 2 and 4.
+- [ ] ADR: "Sealing is its own package above SwiftSecureFileStore."
+- [ ] ADR: "One derived key per seal (HKDF-SHA384 with a stored salt); the ring's keys are master keys; the context is bound in the derivation only."
+- [ ] ADR: "Key IDs are HMAC-SHA-384 fingerprints; retired keys may carry an expiry."
+- [ ] ADR: "Rollback is detected by a consumer-held freshness anchor over SealIDs, not by data in the blob."
+- [ ] ADR: "One segmented format for values and streams: Tink's AES-GCM-HKDF streaming segment layer under our header."
+- Implements post-quantum rules 1, 2, 4 and 5; rule 3's removal-date idea applied to keys.
 
 ## 12. Adversarial Review
 
-**Strongest case for a different approach.** *Do less: fix the four in place.* Add a context to the three whole-file stores and a version byte, and stop. Pain point 2 (the swap) is closed by two lines of AAD per package, with no new package, dependency or format. The critic's view: a new package with a derived-key scheme is a lot of cryptographic design for three small file stores. Our counter is that the post-quantum rules (key ID, rotation, two live keys) need a shared format anyway, and doing them four times is worse; but the case for the minimal fix is real, which is why Alternative 1 stays on the page.
+**Outside review** (owner-designated, 2026-12-22): `project/docs/technical/reviews/2026-12-22_outside-review_crypto-audit-v2.md`. A second set of recommendations from the same day is filed beside it. Triage, as decided by the owner on 2026-12-22:
 
-**Where this design is most likely wrong.**
-1. *The derived-key scheme is custom composition.* HKDF-SHA256 from a master key with a stored random salt, then AES-256-GCM, is a standard pattern (it is the shape of several well-known file-encryption designs), but the exact `info` layout is ours, and "no algorithm is implemented in our code" does not mean "no protocol is designed in our code". Mitigation: the cross-implementation test (Section 10.3) and an independent review of the `info` and AAD layout before 1.0. This is the part most worth a second reader.
-2. *Context choice is still the caller's.* The type rejects empty, over-long and malformed contexts and makes the encoding unambiguous, but two packages that pick the same `(namespace, purpose)` recreate pain point 2, and no type can stop that. Mitigation: the namespace is the owning package's name by convention, and each migration's test asserts its own context differs from every other consumer's.
-3. *A fingerprint in the clear* identifies which key a file uses and confirms a guessed key to an attacker with the file. Sound for random 256-bit keys; wrong if a caller derives a key from a password. The guide forbids it, but the API accepts any 256-bit `SymmetricKey`.
-4. *Retired keys never expire.* A compromised retired key still opens old blobs. The ring does not force deletion, and there is no removal date. (A future direction.)
-5. *tvOS and watchOS are untested for SwiftSecureFileStore* (Section 3). If its locking does not build there, the sealed store's reach on those platforms depends on a change to a package outside this proposal.
+| Review finding | Outcome in revision 4 |
+|---|---|
+| 3.1 info string unambiguous | Accepted; no change |
+| 3.2 16-byte HMAC key ID adequate | Accepted; no change |
+| 3.3 context in HKDF and AAD redundant | **Accepted** and extended: context and header bound in HKDF only; segments carry no AAD (4.1, 4.3) |
+| 3.4 key commitment unnecessary for single-user rings | Accepted; condition recorded (12, item 3) |
+| 3.5 unknown key ID may be distinct | **Accepted**: `unknownKeyID` (4.5) |
+| 3.6 keep the random nonce | Accepted for the defence-in-depth reason; the "CryptoKit needs a wrapper" reason corrected (4.3) |
+| 3.7 legacy `SEAL` fallback safe if opt-in | Accepted; no change |
+| 3.8 custom composition validated against Tink and age | **Not accepted as written**: no evaluation shown and some facts wrong (age's payload is symmetric; Tink's streaming format has no 4-byte key prefix). Investigated (`StandardConstructionsInvestigation.md`): no format adopted; Tink's segment layer adopted under our header (4.3) |
+| 4.1 SHA-384 | **Accepted** (4.1, 4.2) |
+| 4.2 rollback: counter or timestamp in the subject | **Rejected as a mechanism**: it needs a trusted store anyway and fails silently without one. Replaced by freshness anchors (4.4) |
+| 4.3 reviewer before 0.1.0 | Done: this review |
+| 4.4 streaming | **Accepted** (4.3), in 0.1.0, as one format with values |
+| 4.5 vault requirements in 0.1.0 | **Accepted**: VaultMCP is consumer #5 (2, 6) |
+| 4.6 drop tvOS and watchOS | **Rejected**: SwiftMCPClient and SwiftPushInbox declare them; owner keeps both |
+| 4.7 retired-key expiry | **Accepted** with the clock caveat (4.2) |
 
-**What an experienced critic would say.** "You designed a key-derivation protocol for credential files that nobody has attacked in a decade; use the file as-is plus a context and stop." Response: the owner asked for the per-file key knowing the format would change; the protocol is two standard primitives composed in the standard way, with independent vectors and a second-implementation check, and an independent review is a gate before 1.0.
+**Where this design is most likely wrong now.**
+1. *The header, derivation and anchors are still our composition, and the outside review saw revision 3, not this.* The segment layer is now Tink's, tested against Tink's vectors; what remains ours is the 65-byte header, the info layout, and the anchor protocol. Owner question 15.11 asks whether these need another outside look before 1.0.
+2. *The anchor's guarantee is only as good as its store,* and the package cannot see that store. A consumer that anchors in a file beside the sealed file gains nothing. The guide must say so with examples.
+3. *Key commitment.* AES-GCM is not key-committing. Every ring belongs to one owner and the key ID selects one key, so the multi-key attack needs keys the attacker does not have. If a ring ever mixes keys from parties who do not trust each other, this must be revisited.
+4. *Context choice is still the caller's;* two packages that pick the same namespace and purpose recreate pain point 2. Convention (namespace = package) and a per-migration test.
+5. *Expiry depends on the clock* and only fails closed forwards.
+6. *A fingerprint in the clear* lets an attacker test a guessed weak key; keys must be random.
 
 ## 13. Alternatives Considered
 
-**Alternative 1: Fix the four in place (a context and a version byte each).** Advantage: no new package, smallest change. Disadvantage: four formats, no shared key ring, no single review target, post-quantum key-ID rule implemented four times. Rejected as the end state; kept as the fallback if the owner declines the package.
+1. **Fix the four in place.** Rejected as the end state; kept as the fallback.
+2. **A second product inside SwiftSecureFileStore.** Rejected by the owner (2026-12-21).
+3. **ChaCha20-Poly1305.** Allowed by the portfolio rules, but every target has AES hardware and one algorithm is one review. The algorithm byte leaves room.
+4. **The Keychain for the values themselves.** Rejected: an item per credential, no Linux, no files.
+5. **Random nonces under the master key, no derivation (revision 1).** Rejected by the owner.
+6. **A counter or timestamp in the context subject for rollback** (outside review). Rejected in 4.4.
+7. **Adopt Tink's, age's or the AWS SDK's format wholesale.** Rejected after investigation (13.1).
+8. **Keep a separate single-value format beside the stream format.** Rejected: two layouts, two sets of vectors, and the chance of opening one as the other, for a saving of a few bytes.
 
-**Alternative 2: Add it to SwiftSecureFileStore as a second product.** Advantage: one fewer package. Disadvantage: SwiftPM resolves swift-crypto for every consumer of the package whichever product they import, ending the file layer's zero-dependency property. **Rejected by the owner, 2026-12-21: a sibling package.**
+### 13.1 Standard constructions (investigated 2026-12-22)
 
-**Alternative 3: ChaCha20-Poly1305.** Advantage: constant-time without AES hardware. Disadvantage: the post-quantum proposal fixes AES-256-GCM, every target platform has AES hardware, and two algorithms double the review surface. The algorithm byte leaves room.
-
-**Alternative 4: Use the Keychain for the values themselves.** Advantage: no custom format. Disadvantage: an item per credential, a growing prompt surface (swift-oauth's docs reject it), and nothing for Linux or files. Rejected.
-
-**Alternative 5: Random nonces under the master key, no derivation (revision 1).** Advantage: a shorter header and no KDF. Disadvantage: the 2^32 invocation limit applies to the master key. Rejected by the owner for the derived key.
+`project/docs/technical/StandardConstructionsInvestigation.md` evaluated Tink (streaming AEAD and its key prefixes), the AWS Encryption SDK v2, age v1, libsodium secretstream and the STREAM/CHAIN paper against rules 1, 2, 4 and 5, context binding, streaming, key commitment, swift-crypto implementability and test vectors, from primary sources. **No format fits:** each fails rule 1 (no key ID or no algorithm ID), and none has a Swift implementation inside rule 5. **The construction does:** STREAM, in Tink's exact segment layout, buildable from `HKDF` and `AES.GCM` alone, with Tink's published vectors for the segment layer. AWS v2 is the reference for key commitment if the owner wants it (15.15). age and libsodium are references only.
 
 ## 14. Future Directions
 
-- A second algorithm selectable by the algorithm byte, or AES-GCM-SIV if swift-crypto offers it.
-- A key-removal date on retired keys, and a ring that warns on an expired one.
+- A second algorithm under the algorithm byte, or AES-GCM-SIV if swift-crypto offers it.
+- A `SealedManifest` type once VaultMCP's restricted tier fixes its needs.
+- Key commitment, if rings ever mix keys across trust boundaries.
 - A key-recovery companion (gap #16) that wraps the ring.
-- A conformance suite other packages run against their own stores.
+- A conformance suite consumers run against their own stores.
 
 ## 15. Open Questions
 
-**Answered by the owner, 2026-12-21:**
-1. Placement: **a sibling package**, `SwiftSealedStore`.
-2. Key ID: **a fingerprint**.
-3. Per-file key: **build it now** (Section 4.1).
-4. swift-crypto: **accepted**.
-5. Is any SwiftIdentity sealed blob deployed? **No.** Confirmed by the owner 2026-12-22 ("There are no deployed sealed blobs"). Migration #4 drops its legacy path.
-7. tvOS and watchOS (and visionOS): **in scope**.
+**Answered by the owner, 2026-12-21:** sibling package; fingerprint key IDs; a derived key per seal; swift-crypto accepted; tvOS, watchOS and visionOS in scope.
 
-**Answered 2026-12-22:**
-6. Migration timing: **after SwiftSealedStore ships, each when its package is next released** (order in Section 6).
-8. Context convention: **typed now** (`SealingContext`).
-9. Package name: **`SwiftSealedStore`**.
-10. Independent review: **both**: a separate agent before 0.1.0, and a reviewer with cryptographic experience before 1.0.
-11. SwiftSecureFileStore 1.1.0: **run the suite on the simulators first** (done 2026-12-22: tvOS and watchOS both 42 of 42, Section 3). Whether to release it now is the one thing left to confirm.
+**Answered 2026-12-22, before the review:** migrations after this ships, in the order of Section 6; typed context; package name; two-stage review; SwiftSecureFileStore 1.1.0 released. SwiftIdentity has no deployed sealed blobs ("There are no deployed sealed blobs").
 
-**Still open:** only the release of SwiftSecureFileStore 1.1.0 (platform declarations and the Linux test fix), now that its suites have passed on tvOS, watchOS and visionOS.
+**Answered 2026-12-22, after the review:**
+1. The outside review is `2026-12-22_outside-review_crypto-audit-v2.md`.
+2. SHA-384: yes.
+3. tvOS and watchOS stay ("it's free and useful").
+4. Rollback: the counter in the subject is not enough; revision 4 proposes anchors (4.4). **The anchor design itself is proposed, not yet approved.**
+5. Tink and age: investigate thoroughly; the owner is not leaning either way. Done: Section 13.1.
+6. Streaming: yes.
+7. VaultMCP is a consumer.
+8. Retired keys have a removal mechanism (4.2).
+9. The corrections to the review's reasoning (zero nonce, retired-key clock, revoked-secret replay) stand.
+
+**Still open:**
+10. Approve the freshness-anchor design (4.4), including that it is opt-in per call.
+11. Do streaming and anchors, which the outside review has not seen, need a further outside look before 1.0?
+12. `SealedManifest` in the package now, or the pattern only until VaultMCP's items 4.1 and 4.2 are decided?
+13. Should 1.0 wait for VaultMCP to resolve the tag, since it is the only consumer of streaming?
+14. Segment size 65,536 ciphertext bytes (Tink's default range; age uses 64 KiB of plaintext). Confirm.
+15. **Key commitment:** include the 32-byte AWS-style commitment now (it cannot be added later without a format change), or accept the review's judgment that single-owner rings do not need it?
+16. **One format for values and streams** (4.3), replacing revision 3's single-value layout: confirm.
 
 ## 16. Documentation Strategy
 
-**Documentation Type:** Narrative Article Required.
-- Combines 3+ APIs? Yes (key ring, `SealedValue`, `SealedFile`, `LegacyFormat`).
-- Explanation requires 50+ lines? Yes (the wire format, derivation, context binding, rotation, migration).
-- Needs theory? Yes (why a context, why a derived key, why a fingerprint).
-**Article:** `SealingGuide.md` (matches no Swift symbol). README states platforms and that keys must be random; CHANGELOG, master plan and the stack map (`sealed-store` provided here) are reconciled in the same release.
+**Narrative article required:** `SealingGuide.md`. It covers the wire formats; why a context and how to choose one; key rotation, expiry and removal (with the `peek` inventory); streaming; rollback and how to choose an anchor's store, with a wrong example (anchor beside the file); migration from each legacy format; and what the package does not defend (Section 12 and 4.4). README states platforms, that keys must be random, and that rollback detection requires an anchor.
 
 ## Order of work, once approved
 
-1. Build SwiftSecureFileStore for tvOS and watchOS (simulators) and Linux; report (Section 3).
-2. Scaffold SwiftSealedStore with the development guidelines; commit this proposal in.
-3. Red tests from the fixtures (Section 10), then green: format, key ring, `SealedValue`, `SealedFile`, `LegacyFormat`.
-4. Independent review of the format and derivation; Linux and the five Apple platforms; gate 0/0.
-5. Tag 0.1.0; migrate #3 (SwiftPushInbox) against it; on its clean-resolve pass, 1.0.0.
-6. Migrations #4, then #1 and #2 together, each in its own package.
+1. SwiftSecureFileStore 1.2.0: streamed read and replace, tested on all platforms. A release of its own.
+2. Red tests from the fixtures (Section 10), then green: the header, key ID and ring (with expiry), context, `SealedValue`, `SealedHeader`, `SealedFile`, anchors, the segment layer and the stream types, `LegacyFormat`, errors.
+3. The separate-agent review of the header, info layout, segment layer and anchors (decision 9, stage 1); fix what it finds.
+4. Linux and the five Apple simulators; gate 0/0; `SealingGuide.md`; README, CHANGELOG, master plan reconciled.
+5. Tag 0.1.0. Migrate #3; then 1.0.0 once question 11 and 13 are settled.
 
 ## Review checklist
 
-- [ ] Module placement: sibling package (owner-decided)
+- [x] Module placement: sibling package (owner)
+- [x] tvOS and watchOS build and tests of SwiftSecureFileStore (2026-12-22)
+- [x] Outside review of revision 3 (2026-12-22) and its triage
+- [x] Standard-constructions investigation (2026-12-22); construction settled (4.3)
 - [ ] ADRs drafted (Section 11)
-- [ ] Reference truth fixtures with sources (NIST, RFC 5869, Python oracle)
-- [ ] Independent review of the derivation and AAD layout
-- [ ] tvOS and watchOS build of SwiftSecureFileStore confirmed
+- [ ] Reference-truth fixtures with sources (AES-GCM, HKDF-SHA384, HMAC-SHA-384, Python oracle)
+- [ ] SwiftSecureFileStore 1.2.0
+- [ ] Separate-agent review of header, info layout, segment layer and anchors
 - [ ] Linux run on Starscream
 - [ ] Gate 0 errors and 0 warnings, no suppressions
 - [ ] Owner approval, then move to `upcoming/`

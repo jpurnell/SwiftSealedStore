@@ -1,42 +1,44 @@
 # SwiftSealedStore — HANDOFF
 
 **Written:** 2026-12-22, by the session that managed the 12-21 releases. **Use:** `/recover`, pointing at this file.
-**Read next, in order:** `project/plans/proposals/SealedStore.md` (the design, revision 3; read all of it, sections 4, 6, 10 and 12 twice), `project/master_plan.md`, `CLAUDE.md`, then `../development-guidelines-project/plans/proposals/PostQuantumMigration.md` (its "Rules" list, rules 1, 2, 4, 5, and the symmetric-key table).
+**Read next, in order:** `project/plans/proposals/SealedStore.md` (the design, **revision 4**; read all of it, sections 4, 10, 12 and 15 twice), `project/docs/technical/StandardConstructionsInvestigation.md`, `project/docs/technical/reviews/` (the outside review), `project/master_plan.md`, `CLAUDE.md`, then `../development-guidelines-project/plans/proposals/PostQuantumMigration.md` (its "Rules" list, rules 1, 2, 4, 5, and the symmetric-key table).
 **Goal:** build SwiftSealedStore to 0.1.0, then 1.0.0 against its first real consumer. **Not on the 12-21 list; no date.** Strict TDD. This is cryptographic code: correctness and review matter more than speed.
 
 ## Status of the design: PROPOSED, NOT APPROVED
 
-The proposal is complete but the owner has not approved it or moved it to `project/plans/upcoming/`. **Ask for that first** and do not write cryptographic code before it. Everything in "Decisions" below is the owner's own and is not to be reopened.
+Revision 4 (2026-12-22) answers the outside review and the investigation, but the owner has not approved it or moved it to `project/plans/upcoming/`; its section 15 lists what is still open (anchors, key commitment, one format, manifest timing, a further outside look before 1.0). **Ask for that first** and do not write cryptographic code before it. The scaffold's `SealedFormat.swift` constants (66-byte header) describe revision 3 and must change. Everything in "Decisions" below is the owner's own and is not to be reopened.
 
 ## Decisions the owner has made (2026-12-21 and 2026-12-22)
 
 1. **A sibling package**, `SwiftSealedStore`, not part of SwiftSecureFileStore.
-2. **Key ID is a fingerprint** (16 bytes: HMAC-SHA-256 of the key under a fixed label, truncated).
-3. **A derived key for every seal:** HKDF-SHA256 with a fresh 32-byte salt stored in the header; the ring's keys are master keys. This changed the wire format from revision 1 (header is a fixed 66 bytes).
+2. **Key ID is a fingerprint** (16 bytes: ~~HMAC-SHA-256~~ HMAC-SHA-384 of the key under a fixed label, truncated).
+3. **A derived key for every seal:** ~~HKDF-SHA256~~ HKDF-SHA384 with a fresh 32-byte salt stored in the header; the ring's keys are master keys. Revision 4's header is 65 bytes (Tink's segment layer under our header; see the proposal, 4.3).
 4. **swift-crypto 5.2.0 or later** is the dependency; no algorithm is implemented in this package.
 5. **A typed `SealingContext`** (namespace, purpose, optional subject), length-prefixed so two contexts never encode alike.
 6. **Platforms:** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux.
 7. **No SwiftIdentity sealed blobs are deployed**, so its migration has no legacy path (confirmed by the owner 2026-12-22).
-8. **Migrations come after this ships**, each in its own package and release, in this order: SwiftPushInbox, SwiftIdentity, then swift-oauth and SwiftMCPClient together. **Not part of this package's work.**
-9. **Independent review in two stages:** a separate agent reviews the derivation and AAD layout before 0.1.0; an outside reviewer with cryptographic experience looks before 1.0. Do not tag 1.0.0 without the second; say so to the owner.
+8. **Migrations come after this ships**, each in its own package and release, in this order: SwiftPushInbox, SwiftIdentity, then swift-oauth and SwiftMCPClient together, then VaultMCP's restricted tier after its own items 4.1 and 4.2. **Not part of this package's work.**
+9. **Independent review in two stages:** a separate agent reviews the derivation and segment layout before 0.1.0; an outside reviewer before 1.0. The owner designated `reviews/2026-12-22_outside-review_crypto-audit-v2.md` as the outside review (it covers revision 3). Whether revision 4's additions need another outside look is open question 15.11.
+10. **After the review (2026-12-22):** SHA-384; tvOS and watchOS stay; streaming in 0.1.0; **VaultMCP is a consumer**; retired keys have a removal mechanism; Tink and age investigated thoroughly (no format adopted).
 
 ## State (verified 2026-12-22)
 
-- Scaffolded today with the development guidelines v2.6.2 (`update.sh --into`, then `setup.swift` with its defaults). **Uncommitted at the time of writing: check `git status`.** Committed as `d106a60`. Remote created 2026-12-22 at the owner's request: `github.com/jpurnell/SwiftSealedStore` (private), `main` tracks `origin/main`.
-- `Package.swift` (tools 6.2) declares the five Apple platforms and depends on SwiftSecureFileStore `from: "1.1.0"` (`git@github.com:`), swift-crypto `from: "5.2.0"` and swift-docc-plugin. It builds. `Sources/SwiftSealedStore/SealedFormat.swift` holds the header constants; 3 tests pass (header 66 bytes, overhead 82, magic `SEAL`).
+- Scaffolded today with the development guidelines v2.6.2 (`update.sh --into`, then `setup.swift` with its defaults). Committed as `d106a60`. Remote created 2026-12-22 at the owner's request: `github.com/jpurnell/SwiftSealedStore` (private), `main` tracks `origin/main`.
+- Revision 4 needs SwiftSecureFileStore **1.2.0** (streamed read and replace; not yet written). `Package.swift` (tools 6.2) declares the five Apple platforms and depends on SwiftSecureFileStore `from: "1.1.0"` (`git@github.com:`), swift-crypto `from: "5.2.0"` and swift-docc-plugin. It builds. `Sources/SwiftSealedStore/SealedFormat.swift` holds the header constants; 3 tests pass (header 66 bytes, overhead 82, magic `SEAL`).
 - **There is deliberately no public type named `SwiftSealedStore`.** An enum with the module's name shadows the module, and callers could not write `SwiftSealedStore.SealedValue` (SwiftMediaMerge hit this at 1.0). The scaffold's placeholder was replaced.
 - SwiftSecureFileStore **1.1.0** (tagged 2026-12-22) is the first release that declares tvOS and watchOS. Its 42-test suite passes on macOS, the tvOS, watchOS and visionOS simulators, and on Linux (40; two tests are Darwin-only).
 - Corpus registration: `.quality-gate.yml` carries the consistency block; run `quality-gate --check safety` once, or the dashboard shows the package unmeasured.
 
-## Order of work (proposal, "Order of work, once approved")
+## Order of work (proposal revision 4, "Order of work, once approved")
 
-1. Get approval; commit the scaffold and the proposal.
-2. **Red tests from independent fixtures (proposal section 10).** Reference truth must not be your own code: NIST AES-GCM known-answer vectors (SP 800-38D / McGrew and Viega, 256-bit key with AAD), RFC 5869 HKDF-SHA256 vectors, and **a Python `cryptography` oracle** (`HKDF`, `AESGCM`, HMAC) that produces blobs in this format and opens this package's blobs. **Record each fixture's source and the script that produced it; never write expected bytes from memory** (the proposal's validation trace deliberately does not).
-3. Green, in this order: `SealedFormat` reader and writer; `SealingKeyID` and `SealingKeyRing`; `SealingContext` with its encoding; `SealedValue` (derive, seal, open, tamper and truncation behaviour); `SealedFile` over `SecureFileStore.read` and `.replace`; `LegacyFormat`; `SealedStoreError`.
-4. The legacy fixtures (proposal 10.4) need blobs made by the **real** existing code (swift-oauth, SwiftMCPClient, SwiftPushInbox) at the commit before migration, recorded as bytes. Generate them from those repos; do not fake them.
-5. Independent review of the derivation and AAD layout (decision 9); fix what it finds.
-6. Linux on Starscream and the five Apple simulators; gate 0 errors and 0 warnings; DocC `SealingGuide.md`; README, CHANGELOG, master plan reconciled.
-7. Tag `0.1.0`. Migrate SwiftPushInbox against it (a separate session in that package); when that clean resolve passes, tag `1.0.0` (after the outside review). Overlay: the `seal` gap closes through `provides: sealed-store`; propose, do not write.
+1. Get approval of revision 4 and answers to its section 15 open questions.
+2. **SwiftSecureFileStore 1.2.0** (streamed read and replace), a release of its own, on all platforms.
+3. **Red tests from independent fixtures (proposal section 10)**: Wycheproof `hkdf_sha384_test.json`, `hmac_sha384_test.json`, `aes_gcm_test.json` (96-bit IVs only); Tink's streaming vectors (tink-java `AesGcmHkdfStreamingTestUtil.java`) through the internal segment seam; a Python `cryptography` oracle for the whole format. **Record each fixture's source and script; never write expected bytes from memory.**
+4. Green: header; key ID and ring (expiry); context; segment layer; `SealedValue`; `SealedHeader`; `SealedFile` with anchors and streams; `LegacyFormat`; `SealedStoreError`.
+5. Legacy fixtures from the **real** existing code (swift-oauth, SwiftMCPClient, SwiftPushInbox) at the commit before migration.
+6. Separate-agent review of the header, info layout, segment layer and anchors; fix what it finds.
+7. Linux on Starscream and the five Apple simulators; gate 0/0; DocC `SealingGuide.md`; README, CHANGELOG, master plan reconciled.
+8. Tag `0.1.0`. Migrate SwiftPushInbox against it (a separate session there). 1.0.0 per the answers to 15.11 and 15.13.
 
 ## Running the other platforms (verified 2026-12-21)
 

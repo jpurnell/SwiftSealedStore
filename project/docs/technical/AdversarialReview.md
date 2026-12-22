@@ -1,5 +1,7 @@
 # SwiftSealedStore: design for adversarial review
 
+> **Superseded in part.** This document describes **revision 3**, as sent for outside review. The review, its triage and the resulting **revision 4** are in `reviews/`, `StandardConstructionsInvestigation.md` and `project/plans/proposals/SealedStore.md`. Kept unchanged as the record of what was reviewed.
+
 **Prepared:** 2026-12-22. **Companion:** `AdversarialReview-CodeAppendix.txt` (same folder) holds the API, the exact byte strings and the swift-crypto calls.
 
 SwiftSealedStore is a planned Swift package that replaces four separate at-rest encryption implementations with one format: AES-256-GCM under a key derived per seal with HKDF-SHA256, a versioned header with a key fingerprint, and a typed context bound into both the key and the authenticated data. The design (revision 3) is proposed, not approved, and no cryptographic code exists yet. This is the moment to argue it down.

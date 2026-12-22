@@ -1,7 +1,9 @@
 SwiftSealedStore: code appendix to "SwiftSealedStore: design for adversarial review"
 ==================================================================================
 
-Written 2026-12-22. Source of record: project/plans/proposals/SealedStore.md, revision 3.
+Written 2026-12-22 for revision 3. Parts A to F describe REVISION 3, as reviewed.
+Part G (at the end) gives the REVISION 4 changes; where they differ, part G wins.
+Source of record: project/plans/proposals/SealedStore.md (now revision 4).
 Nothing here is implemented yet except the header constants (Sources/SwiftSealedStore/SealedFormat.swift).
 Every snippet is PROPOSED code; the bytes and calls are what the review is asked to attack.
 
@@ -169,3 +171,83 @@ F. Test seam (the most dangerous line in the package)
 // internal only, reachable through @testable import; never public, never SPI.
 internal static func seal(_ plaintext: Data, context: SealingContext, keys: SealingKeyRing,
                           salt: Data, nonce: AES.GCM.Nonce) throws(SealedStoreError) -> Data
+
+----------------------------------------------------------------------------------
+G. REVISION 4 changes (2026-12-22, after the outside review)
+----------------------------------------------------------------------------------
+
+G.1 One format for values and streams (after StandardConstructionsInvestigation.md).
+    Replaces parts B and C. Tink's AES-GCM-HKDF streaming segment layer under our header.
+
+offset  size  field
+     0     4  magic "SEAL"
+     4     1  format = 0x01
+     5     1  algorithm = 0x01 (AES-256-GCM segments, HKDF-SHA384)
+     6    16  key ID = HMAC-SHA-384(masterKey, "SwiftSealedStore key id v1")[0..<16]
+    22     4  segment size, ciphertext bytes (written: 65536)
+    26     7  nonce prefix, random
+    33    32  salt, random  (== SealID)
+    65     -  segments
+
+    info    = "SwiftSealedStore v1" || header[0..<33] || encodedContext
+    sealKey = HKDF-SHA384(ikm: masterKey, salt: header[33..<65], info: info, L = 32)
+    nonce(i, last) = header[26..<33] || UInt32(i).bigEndian || (last ? 0x01 : 0x00)
+    segment i = AES.GCM.seal(chunk_i, using: sealKey, nonce: nonce(i, last), authenticating: <empty>)
+                -> ciphertext || tag(16)
+    segment 0 plaintext <= segmentSize - 65 - 16; later <= segmentSize - 16;
+    all but the last full; only segment 0 may be empty; at most 2^32 segments.
+
+    let mac = HMAC<SHA384>.authenticationCode(for: Data(label.utf8), using: masterKey)
+    let sealKey = HKDF<SHA384>.deriveKey(inputKeyMaterial: masterKey, salt: salt,
+                                         info: info, outputByteCount: 32)
+    let box = try AES.GCM.seal(chunk, using: sealKey,
+                               nonce: try AES.GCM.Nonce(data: prefix + be32(i) + [last ? 1 : 0]))
+
+G.2 No AAD anywhere. The header (except the salt) and the context are bound through HKDF info;
+    the salt is the HKDF salt; the prefix is in every nonce. (Rev 3 put header and context in AAD.)
+
+G.3 Distinct errors, in the order checked:
+
+    unsupportedFormat | algorithmNotAllowed      -- before any key is touched
+    unknownKeyID(id)                             -- ID not in the ring (ID is public)
+    retiredKeyExpired(id)                        -- retired key past notAfter
+    authenticationFailed                         -- every failure from derivation on
+    staleFile | missingFile | anchorFailed       -- freshness anchor, after authentication
+
+G.4 Retired keys with expiry.
+
+public struct RetiredSealingKey: Sendable {
+    public init(_ key: SymmetricKey, notAfter: Date? = nil)
+}
+public struct SealingKeyRing: Sendable {
+    public init(active: SymmetricKey, retired: [RetiredSealingKey] = []) throws(SealedStoreError)
+}
+public static func reseal(_ sealed: Data, context: SealingContext, keys: SealingKeyRing,
+                          legacy: LegacyFormat? = nil, asOf now: Date = Date()) throws(SealedStoreError) -> Data
+public enum SealedHeader {
+    /// UNAUTHENTICATED. Format, algorithm and key ID read without a key, for inventory only.
+    public static func peek(_ prefix: Data) throws(SealedStoreError) -> Summary
+}
+
+G.5 SealID and freshness anchors (rollback detection).
+
+public struct SealID: Hashable, Sendable          // == header[33..<65], the seal's salt; public
+
+public protocol FreshnessAnchor: Sendable {
+    func state(for context: SealingContext) throws -> AnchorState?        // nil: never written
+    func willReplace(_ context: SealingContext, with next: SealID) throws  // pending = next
+    func didReplace(_ context: SealingContext, with next: SealID) throws   // current = next; pending = nil
+    func didRemove(_ context: SealingContext) throws
+}
+public struct AnchorState: Sendable, Equatable { public var current: SealID; public var pending: SealID? }
+
+    write:  anchor.willReplace(ctx, new)  ->  SecureFileStore.replace  ->  anchor.didReplace(ctx, new)
+    read:   open and authenticate  ->  sealID == state.current || sealID == state.pending
+            else staleFile;   state != nil && file absent -> missingFile
+
+G.6 Test seam for Tink's vectors (internal, @testable only; never public)
+
+internal static func sealSegments(_ plaintext: Data, key: SymmetricKey, noncePrefix: Data,
+                                  segmentSize: Int, headerLength: Int) throws -> [Data]
+    -- the test derives Tink's key with HKDF<SHA256 or SHA512>(ikm, salt, info = Tink's AD),
+       passes Tink's prefix, segment size and header length (24 or 40), and compares bytes.
