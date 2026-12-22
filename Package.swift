@@ -9,7 +9,8 @@ import PackageDescription
 let package = Package(
     name: "SwiftSealedStore",
     // The five Apple platforms and Linux, by the owner's decision of 2026-12-21. SwiftSecureFileStore 1.1.0
-    // is the first release that declares tvOS and watchOS, so it is the floor for this dependency.
+    // was the first release to declare tvOS and watchOS; 1.2.0 adds the streamed read and replace that
+    // SealedFile's streams need (design revision 4, section 9).
     platforms: [
         .macOS(.v14),
         .iOS(.v17),
@@ -24,8 +25,8 @@ let package = Package(
         ),
     ],
     dependencies: [
-        // File locking, atomic replace and permission checks for SealedFile.
-        .package(url: "git@github.com:jpurnell/SwiftSecureFileStore.git", from: "1.1.0"),
+        // File locking, atomic and streamed replace, and permission checks for SealedFile.
+        .package(url: "git@github.com:jpurnell/SwiftSecureFileStore.git", from: "1.2.0"),
         // `import Crypto` is the API (post-quantum proposal, rule 5): no algorithm is implemented here.
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3"),
@@ -44,6 +45,8 @@ let package = Package(
         .testTarget(
             name: "SwiftSealedStoreTests",
             dependencies: ["SwiftSealedStore"],
+            // Reference vectors and the Python oracle that made them (Fixtures/README.md).
+            resources: [.copy("Fixtures")],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ]

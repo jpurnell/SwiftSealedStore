@@ -1,0 +1,166 @@
+{
+ "generator": "Tests/SwiftSealedStoreTests/Fixtures/oracle/sealed_oracle.py",
+ "python": "3.15.3",
+ "cryptography": "50.0.2",
+ "spec": "project/plans/upcoming/SealedStore.md sections 4.1-4.3, revision 4",
+ "keyIDs": [
+  {
+   "master": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "keyID": "d2bcae712f8aeeeb6a06e75bc6bd3511"
+  },
+  {
+   "master": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+   "keyID": "275b708ab972358654865c7051c415d4"
+  },
+  {
+   "master": "0000000000000000000000000000000000000000000000000000000000000000",
+   "keyID": "28013e2dafa87b9d78ee6c255f21543b"
+  },
+  {
+   "master": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "keyID": "700b990f7ca4457ca1cc6c9109889339"
+  }
+ ],
+ "contexts": [
+  {
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": null,
+   "encoded": "0104746573740363747800"
+  },
+  {
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": "",
+   "encoded": "010474657374036374780100"
+  },
+  {
+   "namespace": "swiftidentity",
+   "purpose": "totp-key",
+   "subject": "alice@example.com",
+   "encoded": "010d73776966746964656e7469747908746f74702d6b65790111616c696365406578616d706c652e636f6d"
+  },
+  {
+   "namespace": "a",
+   "purpose": "b",
+   "subject": null,
+   "encoded": "010161016200"
+  },
+  {
+   "namespace": "vaultmcp",
+   "purpose": "restricted-document",
+   "subject": "notes/2026/plan.md",
+   "encoded": "01087661756c746d637013726573747269637465642d646f63756d656e7401126e6f7465732f323032362f706c616e2e6d64"
+  },
+  {
+   "namespace": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "purpose": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "subject": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+   "encoded": "014078787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878407979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797901807a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+  }
+ ],
+ "seals": [
+  {
+   "name": "validation trace: hello",
+   "master": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": null,
+   "plaintextLength": 5,
+   "plaintext": "68656c6c6f",
+   "plaintextPattern": null,
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "6d154b2985504dbf998d76205a5832c8bf09a978c0726d4748834d2131a764b24570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77d",
+   "blobLength": 118,
+   "blobSHA384": "5170c38d9e5d15665d9cb4c684299582b5ed95517258ff70640f59c37813d42bbc2da4d1b47ede65c701601a03b7b58c",
+   "blob": "5345414c0101d2bcae712f8aeeeb6a06e75bc6bd351100010000a0a1a2a3a4a5a6c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf4570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77ddf2bb6b240056da20cca34372b21cc672fd1d3c4ce"
+  },
+  {
+   "name": "empty plaintext",
+   "master": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": null,
+   "plaintextLength": 0,
+   "plaintext": "",
+   "plaintextPattern": null,
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "6d154b2985504dbf998d76205a5832c8bf09a978c0726d4748834d2131a764b24570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77d",
+   "blobLength": 113,
+   "blobSHA384": "22ca8ef2b562d688a3ac865134063afa85e7633c82790800cd1d922496452584fbb9bb4130ac5cea2978e3df55936c4b",
+   "blob": "5345414c0101d2bcae712f8aeeeb6a06e75bc6bd351100010000a0a1a2a3a4a5a6c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf4570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77d4d050da2cbae19e28fadc2723b180ec7"
+  },
+  {
+   "name": "one byte, with subject",
+   "master": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+   "namespace": "swiftidentity",
+   "purpose": "totp-key",
+   "subject": "alice@example.com",
+   "plaintextLength": 1,
+   "plaintext": "2a",
+   "plaintextPattern": null,
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "87aabe5bbf89ad6156379421b44e94bf7afa110563a9a276cc9bc66a6557c417d75f9db2e7e7bff20b7fca29f6e6c93691b92e184b2e244300ce5d288ab0470e",
+   "blobLength": 114,
+   "blobSHA384": "b2a8a0eff4e847b15dbd5cebb0a335f226f7fe8eeac44402f75adcd0d792392da9926f65872bf522013cc4fef42da4b4",
+   "blob": "5345414c0101275b708ab972358654865c7051c415d400010000a0a1a2a3a4a5a6c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfd75f9db2e7e7bff20b7fca29f6e6c93691b92e184b2e244300ce5d288ab0470e5c70105747aee446dda045120eaefc4027"
+  },
+  {
+   "name": "segment 0 exactly full",
+   "master": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": null,
+   "plaintextLength": 65423,
+   "plaintext": null,
+   "plaintextPattern": "i mod 251",
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "6d154b2985504dbf998d76205a5832c8bf09a978c0726d4748834d2131a764b24570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77d",
+   "blobLength": 65536,
+   "blobSHA384": "34b4dca29a276580292eb96c9c994017d556a46b2d1b228653798aeccecd883d5b6515a6cc589c4ee0c818b28b1aed4d",
+   "blob": null
+  },
+  {
+   "name": "segment 0 full plus one byte",
+   "master": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "namespace": "test",
+   "purpose": "ctx",
+   "subject": null,
+   "plaintextLength": 65424,
+   "plaintext": null,
+   "plaintextPattern": "i mod 251",
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "6d154b2985504dbf998d76205a5832c8bf09a978c0726d4748834d2131a764b24570e0b3b019464db56b650d3e3be308bf777718c4cbcf6605e322485440e77d",
+   "blobLength": 65553,
+   "blobSHA384": "43a5db9d01e26b3b8b0aba0379b1256a25506345e2920565bed022172256ae2c064f775659c742a95b5d75b291f8ca76",
+   "blob": null
+  },
+  {
+   "name": "three segments, last partial",
+   "master": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+   "namespace": "vaultmcp",
+   "purpose": "restricted-document",
+   "subject": "a.md",
+   "plaintextLength": 131943,
+   "plaintext": null,
+   "plaintextPattern": "i mod 251",
+   "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+   "noncePrefix": "a0a1a2a3a4a5a6",
+   "segmentSize": 65536,
+   "okm": "dcc6872911f6f9490cf54721606fc76939b1841db30bfbc7142b291cd6d4adfb8dad377afa2d1b4d7c8819630f66588056294eae6d2d3559d760ab0d18a3316c",
+   "blobLength": 132088,
+   "blobSHA384": "5a318cdfb5992705de4c2a9cf815d5bae4fc7fd75aab9a1e9ad6ea97d3df8d903f992ad4965e5fd4750d803816b4006a",
+   "blob": null
+  }
+ ]
+}
