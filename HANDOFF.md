@@ -16,13 +16,13 @@ The proposal is complete but the owner has not approved it or moved it to `proje
 4. **swift-crypto 5.2.0 or later** is the dependency; no algorithm is implemented in this package.
 5. **A typed `SealingContext`** (namespace, purpose, optional subject), length-prefixed so two contexts never encode alike.
 6. **Platforms:** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux.
-7. **No SwiftIdentity sealed blobs are deployed**, so its migration has no legacy path (the owner said "no, not yet"; the proposal asks you to confirm).
+7. **No SwiftIdentity sealed blobs are deployed**, so its migration has no legacy path (confirmed by the owner 2026-12-22).
 8. **Migrations come after this ships**, each in its own package and release, in this order: SwiftPushInbox, SwiftIdentity, then swift-oauth and SwiftMCPClient together. **Not part of this package's work.**
 9. **Independent review in two stages:** a separate agent reviews the derivation and AAD layout before 0.1.0; an outside reviewer with cryptographic experience looks before 1.0. Do not tag 1.0.0 without the second; say so to the owner.
 
 ## State (verified 2026-12-22)
 
-- Scaffolded today with the development guidelines v2.6.2 (`update.sh --into`, then `setup.swift` with its defaults). **Uncommitted at the time of writing: check `git status`.** No remote: `gh repo create jpurnell/SwiftSealedStore --private --source=. --push` is the owner's call (outward-facing).
+- Scaffolded today with the development guidelines v2.6.2 (`update.sh --into`, then `setup.swift` with its defaults). **Uncommitted at the time of writing: check `git status`.** Committed as `d106a60`. Remote created 2026-12-22 at the owner's request: `github.com/jpurnell/SwiftSealedStore` (private), `main` tracks `origin/main`.
 - `Package.swift` (tools 6.2) declares the five Apple platforms and depends on SwiftSecureFileStore `from: "1.1.0"` (`git@github.com:`), swift-crypto `from: "5.2.0"` and swift-docc-plugin. It builds. `Sources/SwiftSealedStore/SealedFormat.swift` holds the header constants; 3 tests pass (header 66 bytes, overhead 82, magic `SEAL`).
 - **There is deliberately no public type named `SwiftSealedStore`.** An enum with the module's name shadows the module, and callers could not write `SwiftSealedStore.SealedValue` (SwiftMediaMerge hit this at 1.0). The scaffold's placeholder was replaced.
 - SwiftSecureFileStore **1.1.0** (tagged 2026-12-22) is the first release that declares tvOS and watchOS. Its 42-test suite passes on macOS, the tvOS, watchOS and visionOS simulators, and on Linux (40; two tests are Darwin-only).
@@ -45,7 +45,7 @@ The proposal is complete but the owner has not approved it or moved it to `proje
 
 ## Owner-only
 
-Approving the proposal; creating the GitHub remote; the outside cryptographic review; which package migrates first and when; the stack-map overlay approval; whether SwiftIdentity really has no deployed blobs.
+Approving the proposal; the outside cryptographic review; which package migrates first and when; the stack-map overlay approval.
 
 ## Do not forget
 

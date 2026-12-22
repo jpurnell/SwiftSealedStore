@@ -249,7 +249,7 @@ N/A. One AES-GCM pass and one HKDF per operation at the sizes involved; swift-cr
 2. Key ID: **a fingerprint**.
 3. Per-file key: **build it now** (Section 4.1).
 4. swift-crypto: **accepted**.
-5. Is any SwiftIdentity sealed blob deployed? **No, not yet** (read from the owner's reply "no, not yet, unfortunately"; confirm). Migration #4 drops its legacy path.
+5. Is any SwiftIdentity sealed blob deployed? **No.** Confirmed by the owner 2026-12-22 ("There are no deployed sealed blobs"). Migration #4 drops its legacy path.
 7. tvOS and watchOS (and visionOS): **in scope**.
 
 **Answered 2026-12-22:**
