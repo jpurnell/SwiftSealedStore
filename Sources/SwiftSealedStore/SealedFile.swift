@@ -11,7 +11,7 @@ import Glibc
 /// permission checks of SwiftSecureFileStore, and optionally checked against a ``FreshnessAnchor``.
 ///
 /// Whole files go through ``write(_:to:context:keys:anchor:)`` and
-/// ``read(_:context:keys:anchor:maxSize:asOf:)``; large ones through
+/// ``read(_:context:keys:anchor:legacy:maxSize:asOf:)``; large ones through
 /// ``writeStream(to:context:keys:anchor:)`` and ``readStream(_:context:keys:anchor:asOf:)``, a
 /// segment at a time. Both produce the same bytes for the same plaintext.
 ///
@@ -24,16 +24,17 @@ public enum SealedFile {
     ///   - context: The context it was sealed for.
     ///   - keys: A ring holding the key it was sealed with.
     ///   - anchor: When given, the file must be the one it records as current or pending.
+    ///   - legacy: A pre-package format to accept as well, during a migration window.
     ///   - maxSize: The largest file read into memory; use ``readStream(_:context:keys:anchor:asOf:)``
     ///     for larger ones.
     ///   - now: The moment retired keys' expiry is judged at.
     /// - Returns: The opened value, or `nil` if there is no file and the anchor (if any) records none.
     /// - Throws: ``SealedStoreError/missingFile`` if the anchor records a file that is not there;
     ///   ``SealedStoreError/staleFile`` if the file is not the recorded one; ``SealedStoreError/tooLarge``;
-    ///   ``SealedStoreError/fileStore(_:)``; and whatever ``SealedValue/open(_:context:keys:policy:asOf:)`` throws.
+    ///   ``SealedStoreError/fileStore(_:)``; and whatever ``SealedValue/open(_:context:keys:policy:legacy:asOf:)`` throws.
     public static func read(
         _ path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil,
-        maxSize: Int = 16 * 1024 * 1024, asOf now: Date = Date()
+        legacy: LegacyFormat? = nil, maxSize: Int = 16 * 1024 * 1024, asOf now: Date = Date()
     ) throws(SealedStoreError) -> SealedValue.Opened? {
         let recorded = try recordedState(anchor, context)
         guard try exists(path) else {
@@ -46,7 +47,7 @@ public enum SealedFile {
         } catch {
             throw mapped(error)
         }
-        let opened = try SealedValue.open(data, context: context, keys: keys, asOf: now)
+        let opened = try SealedValue.open(data, context: context, keys: keys, legacy: legacy, asOf: now)
         if anchor != nil { try AnchorCall.check(opened.sealID, against: recorded) }
         return opened
     }
@@ -102,7 +103,7 @@ public enum SealedFile {
     /// The header, key, commitment and anchor are all checked here, before any segment is read; each
     /// segment is then released only after it authenticates.
     /// - Returns: A reader, or `nil` if there is no file and the anchor (if any) records none.
-    /// - Throws: As ``read(_:context:keys:anchor:maxSize:asOf:)``, except that there is no size cap.
+    /// - Throws: As ``read(_:context:keys:anchor:legacy:maxSize:asOf:)``, except that there is no size cap.
     public static func readStream(
         _ path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil, asOf now: Date = Date()
     ) throws(SealedStoreError) -> SealedStreamReader? {

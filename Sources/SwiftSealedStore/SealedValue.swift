@@ -27,8 +27,8 @@ public enum SealedValue {
         public let keyID: SealingKeyID
         /// This seal's identity, for a freshness anchor.
         public let sealID: SealID
-        /// True when the value was sealed with a retired key: write it back with
-        /// ``reseal(_:context:keys:asOf:)`` so the retired key can be removed.
+        /// True when the value was sealed with a retired key or is in a legacy format: write it back
+        /// with ``reseal(_:context:keys:legacy:asOf:)``.
         public let needsResealing: Bool
     }
 
@@ -45,6 +45,9 @@ public enum SealedValue {
     ///   - context: The context it was sealed for.
     ///   - keys: A ring holding the key it was sealed with, active or retired.
     ///   - policy: The algorithms accepted.
+    ///   - legacy: A pre-package format to accept as well, during a migration window. A blob that
+    ///     does not start `SEAL`, or one that does and fails as a sealed blob, is then tried as
+    ///     legacy; if that fails too, the sealed path's error is thrown.
     ///   - now: The moment retired keys' expiry is judged at.
     /// - Throws: In the order checked: ``SealedStoreError/unsupportedFormat`` or
     ///   ``SealedStoreError/algorithmNotAllowed`` from the header; ``SealedStoreError/unknownKeyID(_:)``
@@ -52,7 +55,26 @@ public enum SealedValue {
     ///   ``SealedStoreError/authenticationFailed`` for anything else.
     public static func open(
         _ sealed: Data, context: SealingContext, keys: SealingKeyRing,
-        policy: SealedAlgorithmPolicy = .aes256GCM, asOf now: Date = Date()
+        policy: SealedAlgorithmPolicy = .aes256GCM, legacy: LegacyFormat? = nil, asOf now: Date = Date()
+    ) throws(SealedStoreError) -> Opened {
+        guard let legacy else { return try openSealed(sealed, context: context, keys: keys, policy: policy, asOf: now) }
+        guard sealed.prefix(4) == SealedFormat.magic else { return try legacy.open(sealed) }
+        do {
+            return try openSealed(sealed, context: context, keys: keys, policy: policy, asOf: now)
+        } catch {
+            // One legacy blob in 2^32 starts `SEAL` by chance: try it as legacy before giving up,
+            // and if that fails as well, report the sealed path's error.
+            do {
+                return try legacy.open(sealed)
+            } catch _ {
+                throw error
+            }
+        }
+    }
+
+    /// The sealed format alone: design section 4.5, steps 1 to 3.
+    static func openSealed(
+        _ sealed: Data, context: SealingContext, keys: SealingKeyRing, policy: SealedAlgorithmPolicy, asOf now: Date
     ) throws(SealedStoreError) -> Opened {
         guard sealed.count >= SealedFormat.minimumSealedLength else { throw .unsupportedFormat }
         let header = try SealedHeaderFields.parse(sealed, policy: policy)

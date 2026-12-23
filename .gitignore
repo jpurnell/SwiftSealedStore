@@ -12,3 +12,7 @@ development-guidelines/
 # Claude Code local settings (personal preferences, not shared)
 .claude/settings.local.json
 CLAUDE.local.md
+
+# The legacy fixture generator (scripts/legacy-fixtures) builds on its own
+scripts/legacy-fixtures/.build/
+scripts/legacy-fixtures/.swiftpm/

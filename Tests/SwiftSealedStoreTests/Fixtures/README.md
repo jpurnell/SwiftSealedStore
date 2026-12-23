@@ -40,3 +40,10 @@ separate-agent review of the header, info layout and segment layer (design, orde
   writing `tink_streaming_vectors.json`, so a parsing slip cannot reach the tests. One thing the
   extraction showed: Tink's salt is as long as the *derived* key, not the input key (vector 4 has a
   32-byte key, a 16-byte salt and a 24-byte header).
+
+## `legacy/`: blobs sealed by the deployed consumers' own code
+
+`legacy_fixtures.json` holds four blobs in the pre-package format (AES-GCM `combined`, no
+header), made by `scripts/legacy-fixtures` with swift-oauth 1.1.2, SwiftMCPClient `dc99db8` and
+SwiftPushInbox `b13dfc4` (2026-12-22). Their plaintexts were recovered by Python's `cryptography`.
+See `scripts/legacy-fixtures/README.md`.

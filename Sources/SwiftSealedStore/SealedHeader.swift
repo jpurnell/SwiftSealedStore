@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Use it to find which stored blobs a retired key still holds before removing that key. Nothing it
 /// reports has been checked: anyone who can write the blob can make it say anything. Never use it
-/// to decide whether to trust a blob; ``SealedValue/open(_:context:keys:policy:asOf:)`` does that.
+/// to decide whether to trust a blob; ``SealedValue/open(_:context:keys:policy:legacy:asOf:)`` does that.
 public enum SealedHeader {
 
     /// What a header claims.
@@ -34,11 +34,12 @@ extension SealedValue {
     ///
     /// The result always has a new ``SealID``, even when the blob was already under the active key.
     /// A caller with a freshness anchor must record it, as `SealedFile` does.
-    /// - Throws: Whatever ``open(_:context:keys:policy:asOf:)`` throws.
+    /// A legacy blob (with `legacy:`) is moved to the sealed format the same way.
+    /// - Throws: Whatever ``open(_:context:keys:policy:legacy:asOf:)`` throws.
     public static func reseal(
-        _ sealed: Data, context: SealingContext, keys: SealingKeyRing, asOf now: Date = Date()
+        _ sealed: Data, context: SealingContext, keys: SealingKeyRing, legacy: LegacyFormat? = nil, asOf now: Date = Date()
     ) throws(SealedStoreError) -> Data {
-        let opened = try open(sealed, context: context, keys: keys, asOf: now)
+        let opened = try open(sealed, context: context, keys: keys, legacy: legacy, asOf: now)
         return try seal(opened.plaintext, context: context, keys: keys)
     }
 }

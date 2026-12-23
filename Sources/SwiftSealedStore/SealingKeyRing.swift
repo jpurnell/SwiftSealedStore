@@ -5,7 +5,7 @@ import Foundation
 ///
 /// Expiry stops a retired key's use; removing it is dropping it from the ring. Before removing one,
 /// find the blobs it still opens with ``SealedHeader/peek(_:)`` and move them to the active key
-/// with ``SealedValue/reseal(_:context:keys:asOf:)``.
+/// with ``SealedValue/reseal(_:context:keys:legacy:asOf:)``.
 public struct RetiredSealingKey: Sendable {
     let key: SymmetricKey
     /// The last moment, inclusive, this key opens anything; `nil` for no expiry.
