@@ -26,7 +26,7 @@ let package = Package(
     ],
     dependencies: [
         // File locking, atomic and streamed replace, and permission checks for SealedFile.
-        .package(url: "git@github.com:jpurnell/SwiftSecureFileStore.git", from: "1.2.0"),
+        .package(url: "https://github.com/jpurnell/SwiftSecureFileStore.git", from: "1.2.0"),
         // `import Crypto` is the API (post-quantum proposal, rule 5): no algorithm is implemented here.
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.3"),

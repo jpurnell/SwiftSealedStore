@@ -1,5 +1,5 @@
 {
-  "originHash" : "ac315642dca44f6313a6c1d99e60367eea9196e423566c51aa5f970d0ec73271",
+  "originHash" : "8548a4745c8c44b581653e4dfb5aa164ef82123840dc80a957ecaee7939ba56b",
   "pins" : [
     {
       "identity" : "swift-asn1",
@@ -40,7 +40,7 @@
     {
       "identity" : "swiftsecurefilestore",
       "kind" : "remoteSourceControl",
-      "location" : "git@github.com:jpurnell/SwiftSecureFileStore.git",
+      "location" : "https://github.com/jpurnell/SwiftSecureFileStore.git",
       "state" : {
         "revision" : "023f1a769c0c251f52a84103dc2140924cb882d9",
         "version" : "1.2.0"
