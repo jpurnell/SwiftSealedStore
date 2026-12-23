@@ -45,8 +45,17 @@ struct SealedHeaderFields: Equatable, Sendable {
     let noncePrefix: Data
     let sealID: SealID
     let commitment: Data
+    /// Header bytes 0..<6 (magic, format, algorithm) exactly as written or read, so the derivation
+    /// binds the bytes on disk rather than this version's constants (review finding 4).
+    let leading: Data
 
-    init(keyID: SealingKeyID, segmentSize: Int, noncePrefix: Data, sealID: SealID, commitment: Data) {
+    init(
+        keyID: SealingKeyID, segmentSize: Int, noncePrefix: Data, sealID: SealID, commitment: Data,
+        algorithm: UInt8 = SealedFormat.algorithmAES256GCM
+    ) {
+        var leading = SealedFormat.magic
+        leading.append(contentsOf: [SealedFormat.version, algorithm])
+        self.leading = leading
         self.keyID = keyID
         self.segmentSize = segmentSize
         self.noncePrefix = noncePrefix
@@ -71,14 +80,14 @@ struct SealedHeaderFields: Equatable, Sendable {
             segmentSize: size,
             noncePrefix: Data(bytes[SealedFormat.noncePrefixRange]),
             sealID: try SealID(rawValue: bytes[SealedFormat.saltRange]),
-            commitment: Data(bytes[SealedFormat.commitmentRange])
+            commitment: Data(bytes[SealedFormat.commitmentRange]),
+            algorithm: bytes[5]
         )
     }
 
     /// Header bytes 0..<33, bound into the key derivation's info.
     var derivationPrefix: Data {
-        var out = SealedFormat.magic
-        out.append(contentsOf: [SealedFormat.version, SealedFormat.algorithmAES256GCM])
+        var out = leading
         out.append(keyID.rawValue)
         let size = UInt32(truncatingIfNeeded: segmentSize)
         out.append(contentsOf: [UInt8(size >> 24), UInt8((size >> 16) & 0xFF), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF)])

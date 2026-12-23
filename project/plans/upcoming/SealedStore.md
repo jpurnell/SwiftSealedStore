@@ -403,7 +403,43 @@ documentation too.
 - **`SealedManifest` keys entries by the whole encoded context,** not the subject alone, so two
   purposes with one subject never share an entry. Its contents are JSON (version 1), sealed.
 - **`SealedStreamReader` also reports `keyID`, `sealID` and `needsResealing`,** as `Opened` does.
-- **Not yet built:** `legacy:` (slice 7) on `open`, `reseal`, `read` and `readStream`.
+- **`LegacyFormat` carries its own key,** `.combinedAESGCM(key:authenticating:)`, not the ring's:
+  swift-oauth accepted any AES key, so a legacy key may be 128-bit and could never be a master.
+  An opened legacy value reports `keyID = SealingKeyID(master: legacyKey)` and
+  `sealID = SHA-256(blob)`. When both paths fail, the sealed path's error is thrown.
+- **`readStream` takes no `legacy:`.** Every deployed legacy store wrote whole, small files; read them
+  with `read(legacy:)`.
+
+### The separate-agent review (order of work, step 3), 2026-12-22
+
+An agent with no stake in the code reviewed the header, info layout, segment layer, anchors and
+legacy path. It found the cryptography sound (HKDF info unambiguous, commitment constant-time and
+checked first on every path, segment boundaries and 32-bit arithmetic correct, nonces unique) and
+the defects in the anchor state machine. Each fixed finding has a test that played out its scenario
+and failed first (`ReviewFindingsTests.swift`).
+
+1. **Fixed: a landed pending seal was never promoted.** After a write crashed between the replace
+   and `didReplace`, the older seal stayed acceptable indefinitely, and a later write that failed
+   made the genuine file `staleFile`. Now a read that finds the pending seal promotes it, and every
+   anchored write first promotes a pending seal that is on disk.
+2. **Fixed: `AnchorState.current` is optional.** A first write recorded `current = next` before the
+   file existed, so a failed first write read `missingFile` forever. Now it records
+   `current: nil, pending: next`, and `missingFile` needs a recorded `current`. (Public API change,
+   before 0.1.0.)
+3. **Documented: legacy blobs are bound to no context.** While `legacy:` is passed, without an anchor,
+   a legacy blob moved between stores sharing a key, or an old copy put back, opens, and `reseal`
+   would bind it. With an anchor it reads `staleFile` (its seal ID was never recorded). Keep windows
+   short; don't reseal automatically during one unless an anchor is in use. On `LegacyFormat`.
+4. **Fixed: the header's first six bytes are bound as read,** not as this version's constants, so a
+   future policy admitting another algorithm byte cannot leave it unbound.
+5. **Documented: streamed plaintext is tentative until `next()` returns `nil`** (a cut stream gives up
+   its first segments, then fails). On `SealedStreamReader`.
+6. **Fixed: subjects are normalized to NFC** before encoding; NFD and NFC paths name one context.
+7. **Noted:** errors carry paths (from `FileStoreError`), never plaintext, keys or salts.
+8. **Documented:** `anchorFailed` from `didReplace` comes after the file was replaced; the write took
+   effect and is promoted by the next read or write.
+9. **Documented:** an anchored read racing a writer can see a false `staleFile` (fails closed); hold
+   the same lock for reads.
 
 ## Order of work, once approved
 

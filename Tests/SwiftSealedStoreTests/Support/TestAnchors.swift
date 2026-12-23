@@ -61,7 +61,7 @@ final class InMemoryAnchor: FreshnessAnchor, @unchecked Sendable {
             existing.pending = next
             states[context] = existing
         } else {
-            states[context] = AnchorState(current: next, pending: next)
+            states[context] = AnchorState(current: nil, pending: next)
         }
     }
 

@@ -43,7 +43,7 @@ public final class SealedManifest: FreshnessAnchor {
     public func willReplace(_ context: SealingContext, with next: SealID) throws {
         var entries = try load()
         let key = Self.key(context)
-        entries[key] = AnchorState(current: entries[key]?.current ?? next, pending: next)
+        entries[key] = AnchorState(current: entries[key]?.current, pending: next)
         try save(entries)
     }
 
@@ -65,7 +65,7 @@ public final class SealedManifest: FreshnessAnchor {
 
     private struct Entry: Codable {
         let context: String
-        let current: String
+        let current: String?
         let pending: String?
     }
 
@@ -87,7 +87,7 @@ public final class SealedManifest: FreshnessAnchor {
         guard contents.version == 1 else { throw .unsupportedFormat }
         var entries: [String: AnchorState] = [:]
         for entry in contents.entries {
-            let current = try SealID(rawValue: try Self.bytes(entry.current))
+            let current = try entry.current.map { text throws(SealedStoreError) in try SealID(rawValue: try Self.bytes(text)) }
             let pending = try entry.pending.map { text throws(SealedStoreError) in try SealID(rawValue: try Self.bytes(text)) }
             entries[entry.context] = AnchorState(current: current, pending: pending)
         }
@@ -96,7 +96,7 @@ public final class SealedManifest: FreshnessAnchor {
 
     private func save(_ entries: [String: AnchorState]) throws(SealedStoreError) {
         let list = entries.keys.sorted().compactMap { key in
-            entries[key].map { Entry(context: key, current: Self.hex($0.current.rawValue), pending: $0.pending.map { Self.hex($0.rawValue) }) }
+            entries[key].map { Entry(context: key, current: $0.current.map { Self.hex($0.rawValue) }, pending: $0.pending.map { Self.hex($0.rawValue) }) }
         }
         let data: Data
         do {

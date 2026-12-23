@@ -15,7 +15,9 @@ import Glibc
 /// ``writeStream(to:context:keys:anchor:)`` and ``readStream(_:context:keys:anchor:asOf:)``, a
 /// segment at a time. Both produce the same bytes for the same plaintext.
 ///
-/// Locking is the caller's: hold a `FileStoreLock` around a write when writers can race.
+/// Locking is the caller's: hold a `FileStoreLock` around a write when writers can race, and around
+/// an anchored read too, which otherwise can see the anchor before a concurrent write and the file
+/// after it, and report a false ``SealedStoreError/staleFile``.
 public enum SealedFile {
 
     /// Reads and opens a sealed file.
@@ -38,7 +40,7 @@ public enum SealedFile {
     ) throws(SealedStoreError) -> SealedValue.Opened? {
         let recorded = try recordedState(anchor, context)
         guard try exists(path) else {
-            if recorded != nil { throw .missingFile }
+            if recorded?.current != nil { throw .missingFile }
             return nil
         }
         let data: Data
@@ -48,13 +50,14 @@ public enum SealedFile {
             throw mapped(error)
         }
         let opened = try SealedValue.open(data, context: context, keys: keys, legacy: legacy, asOf: now)
-        if anchor != nil { try AnchorCall.check(opened.sealID, against: recorded) }
+        if let anchor { try AnchorCall.check(opened.sealID, against: recorded, anchor: anchor, context: context) }
         return opened
     }
 
     /// Seals `plaintext` and atomically replaces the file with it, recording the new seal in the
     /// anchor around the replace.
-    /// - Throws: ``SealedStoreError/anchorFailed`` (the file is untouched if `willReplace` failed),
+    /// - Throws: ``SealedStoreError/anchorFailed``: the file is untouched if `willReplace` failed; if
+    ///   `didReplace` failed, the file was replaced and the next read or write promotes its seal;
     ///   ``SealedStoreError/fileStore(_:)``, or a seal error.
     public static func write(
         _ plaintext: Data, to path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil
@@ -62,7 +65,10 @@ public enum SealedFile {
         let salt = SealedValue.randomBytes(SealedFormat.saltLength)
         let blob = try SealedValue.seal(plaintext, context: context, keys: keys, salt: salt, noncePrefix: SealedValue.randomBytes(7))
         let sealID = try SealID(rawValue: salt)
-        if let anchor { try AnchorCall.run { try anchor.willReplace(context, with: sealID) } }
+        if let anchor {
+            try settlePending(path, context: context, anchor: anchor)
+            try AnchorCall.run { try anchor.willReplace(context, with: sealID) }
+        }
         do {
             try SecureFileStore.replace(path, with: blob)
         } catch {
@@ -87,6 +93,7 @@ public enum SealedFile {
         to path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)?, salt: Data, noncePrefix: Data
     ) throws(SealedStoreError) -> SealedStreamWriter {
         let header = try SealedValue.makeHeader(keys: keys, context: context, salt: salt, noncePrefix: noncePrefix)
+        if let anchor { try settlePending(path, context: context, anchor: anchor) }
         let replacement: StreamedReplace
         do {
             replacement = try SecureFileStore.beginReplace(path)
@@ -109,7 +116,7 @@ public enum SealedFile {
     ) throws(SealedStoreError) -> SealedStreamReader? {
         let recorded = try recordedState(anchor, context)
         guard try exists(path) else {
-            if recorded != nil { throw .missingFile }
+            if recorded?.current != nil { throw .missingFile }
             return nil
         }
         let file: StreamedRead
@@ -125,7 +132,7 @@ public enum SealedFile {
         let entry = try keys.entry(for: header.keyID, asOf: now)
         let derived = try SealedDerivation.derive(master: entry.key, header: header, context: context)
         guard ConstantTime.equal(derived.commitment, header.commitment) else { throw .authenticationFailed }
-        if anchor != nil { try AnchorCall.check(header.sealID, against: recorded) }
+        if let anchor { try AnchorCall.check(header.sealID, against: recorded, anchor: anchor, context: context) }
         return SealedStreamReader(
             file: file, sealKey: derived.sealKey, noncePrefix: header.noncePrefix,
             remaining: file.size - Int64(SealedFormat.headerLength), keyID: header.keyID, sealID: header.sealID,
@@ -147,6 +154,40 @@ public enum SealedFile {
     static func recordedState(_ anchor: (any FreshnessAnchor)?, _ context: SealingContext) throws(SealedStoreError) -> AnchorState? {
         guard let anchor else { return nil }
         return try AnchorCall.run { try anchor.state(for: context) }
+    }
+
+    /// Promotes the anchor's pending seal if it is the one on disk: an earlier write landed and
+    /// crashed before ``FreshnessAnchor/didReplace(_:with:)``. Called before every anchored write, so
+    /// that write's own pending seal never displaces a landed one (review finding 1).
+    ///
+    /// The on-disk seal ID is read from the header without authenticating it. A forged header
+    /// carrying the pending ID can only make the anchor stricter: the older seal stops being
+    /// accepted, and the forged file still fails to open.
+    static func settlePending(_ path: String, context: SealingContext, anchor: any FreshnessAnchor) throws(SealedStoreError) {
+        guard let pending = try AnchorCall.run({ try anchor.state(for: context) })?.pending else { return }
+        guard try exists(path), try headerSealID(path) == pending.rawValue else { return }
+        try AnchorCall.run { try anchor.didReplace(context, with: pending) }
+    }
+
+    /// The seal ID bytes in the header of the file at `path`, or `nil` if it does not start with a
+    /// sealed header (a legacy or short file). Unauthenticated; see ``settlePending(_:context:anchor:)``.
+    /// - Throws: ``SealedStoreError/fileStore(_:)`` if the file layer refuses the file.
+    static func headerSealID(_ path: String) throws(SealedStoreError) -> Data? {
+        let file: StreamedRead
+        do {
+            file = try SecureFileStore.openForReading(path)
+        } catch {
+            throw mapped(error)
+        }
+        defer { file.close() }
+        let bytes: Data
+        do {
+            bytes = try file.read(upToCount: SealedFormat.headerLength)
+        } catch {
+            throw mapped(error)
+        }
+        guard bytes.count == SealedFormat.headerLength, bytes.prefix(4) == SealedFormat.magic else { return nil }
+        return Data(bytes[SealedFormat.saltRange])
     }
 
     /// Whether anything is at `path` (a link counts, and is refused later by the file layer).

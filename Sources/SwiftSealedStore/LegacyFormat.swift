@@ -10,6 +10,13 @@ import Foundation
 /// caller writes it back in the sealed format. When the window closes, stop passing it and legacy
 /// blobs are ``SealedStoreError/unsupportedFormat``.
 ///
+/// **A legacy blob is bound to no context.** While a format is passed, a legacy blob copied from
+/// another store under the same key, or an old copy put back over a migrated file, opens; and
+/// ``SealedValue/reseal(_:context:keys:legacy:asOf:)`` would then bind it to this context. With a
+/// ``FreshnessAnchor`` a legacy file reads ``SealedStoreError/staleFile``, since its seal ID was
+/// never recorded: migrate a store's files once, before adopting an anchor. Keep windows short, and
+/// do not reseal automatically during one unless the store's files are otherwise out of reach.
+///
 /// The legacy key is only ever used to decrypt, never to encrypt. It is carried here rather than
 /// taken from the ring because it need not be a 256-bit master key: swift-oauth accepted any AES key.
 public struct LegacyFormat: Sendable {

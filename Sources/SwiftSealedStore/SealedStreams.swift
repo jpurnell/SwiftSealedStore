@@ -58,7 +58,9 @@ public final class SealedStreamWriter {
     }
 
     /// Seals what remains as the final segment and puts the file in place.
-    /// - Throws: As ``write(_:)``, and ``SealedStoreError/anchorFailed``.
+    /// - Throws: As ``write(_:)``, and ``SealedStoreError/anchorFailed``. When that comes from
+    ///   recording the new seal as current, the file has already been replaced: the write took
+    ///   effect, its seal is pending, and the next read or write promotes it.
     public func finish() throws(SealedStoreError) {
         guard isOpen else { throw .fileStore(.writeFailed(path)) }
         try emit(buffer, isLast: true)
@@ -107,6 +109,10 @@ public final class SealedStreamWriter {
 /// Each call to ``next()`` returns one segment's plaintext, only after its tag verifies, and `nil`
 /// only after the final segment has verified. A stream cut short, or with a segment dropped,
 /// repeated, reordered or edited, fails with ``SealedStoreError/authenticationFailed`` and stays failed.
+///
+/// Each segment is authentic, but the stream is not known to be complete until ``next()`` returns
+/// `nil`: a file cut at a segment boundary yields its first segments, then fails. Treat what has
+/// been read as tentative until then, or buffer it.
 ///
 /// Single-owner and synchronous: not `Sendable`.
 public final class SealedStreamReader {

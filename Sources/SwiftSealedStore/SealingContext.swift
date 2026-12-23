@@ -9,12 +9,16 @@ import Foundation
 /// Encoded as `0x01`, a 1-byte length and the namespace, a 1-byte length and the purpose, then
 /// `0x00` for no subject or `0x01`, a 1-byte length and the subject. The lengths keep
 /// `("ab", "c")` and `("a", "bc")` apart, and an empty subject apart from no subject.
+///
+/// The subject is normalized to Unicode NFC first, so the same name typed or stored in decomposed
+/// form (`e` and a combining accent, as some file systems return paths) names the same context.
 public struct SealingContext: Hashable, Sendable {
     /// The package or application, 1 to 64 characters from `a-z 0-9 . -`.
     public let namespace: String
     /// The kind of value, 1 to 64 characters from `a-z 0-9 . -`.
     public let purpose: String
-    /// The one value, 0 to 128 UTF-8 bytes; `nil` when the context names a kind, not one value.
+    /// The one value in NFC, 0 to 128 UTF-8 bytes once normalized; `nil` when the context names a
+    /// kind, not one value.
     public let subject: String?
 
     /// The encoding bound into the key derivation.
@@ -27,6 +31,7 @@ public struct SealingContext: Hashable, Sendable {
     /// - Throws: ``SealedStoreError/invalidContext`` if a part breaks the rules above.
     public init(namespace: String, purpose: String, subject: String? = nil) throws(SealedStoreError) {
         guard Self.isValidName(namespace), Self.isValidName(purpose) else { throw .invalidContext }
+        let subject = subject.map { $0.precomposedStringWithCanonicalMapping }
         let subjectBytes = subject.map { Array($0.utf8) }
         if let subjectBytes, subjectBytes.count > Self.maximumSubjectBytes { throw .invalidContext }
         self.namespace = namespace
