@@ -1,0 +1,1219 @@
+SwiftSealedStore 0.1.0: code appendix for OutsideReview-Revision4.md
+Every file below is verbatim from tag 0.1.0, commit c63d6fb, extracted with 'git show c63d6fb:<path>'.
+Primitives (AES.GCM, HKDF, HMAC, SHA256/384) are swift-crypto 5.2's; nothing below implements one.
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedFormat.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Foundation
+
+/// The layout of a sealed blob, format version 1 (design revision 4, section 4.3).
+///
+/// There is no public type named `SwiftSealedStore`: an enum with the module's own name shadows the
+/// module, and a caller then cannot write `SwiftSealedStore.SealedValue`.
+enum SealedFormat {
+    /// The four magic bytes, `SEAL`.
+    static let magic = Data([0x53, 0x45, 0x41, 0x4C])
+    /// The format version this package writes and reads.
+    static let version: UInt8 = 0x01
+    /// The algorithm byte for AES-256-GCM segments keyed by HKDF-SHA384.
+    static let algorithmAES256GCM: UInt8 = 0x01
+
+    static let keyIDRange = 6..<22
+    static let segmentSizeRange = 22..<26
+    static let noncePrefixRange = 26..<33
+    static let saltRange = 33..<65
+    static let commitmentRange = 65..<97
+
+    /// Bytes from the start of a blob to the first segment.
+    static let headerLength = 97
+    /// Bytes in each AES-GCM tag.
+    static let tagLength = 16
+    /// The shortest sealed blob: the header and one empty final segment's tag.
+    static let minimumSealedLength = headerLength + tagLength
+    /// Ciphertext bytes per segment, the header counting toward segment 0. The only size this
+    /// version writes or reads.
+    static let segmentSize = 65_536
+    /// Plaintext bytes segment 0 holds when full.
+    static let firstSegmentCapacity = segmentSize - headerLength - tagLength
+    /// Plaintext bytes every later segment holds when full.
+    static let laterSegmentCapacity = segmentSize - tagLength
+    /// Bytes in the salt, which is also the seal's ``SealID``.
+    static let saltLength = 32
+}
+
+/// The 97 header bytes of a sealed blob, parsed and checked against the format and policy.
+///
+/// Parsing checks only what needs no key: length, magic, format, algorithm and segment size.
+/// Nothing here is authenticated until the commitment is compared and the segments open.
+struct SealedHeaderFields: Equatable, Sendable {
+    let keyID: SealingKeyID
+    let segmentSize: Int
+    let noncePrefix: Data
+    let sealID: SealID
+    let commitment: Data
+    /// Header bytes 0..<6 (magic, format, algorithm) exactly as written or read, so the derivation
+    /// binds the bytes on disk rather than this version's constants (review finding 4).
+    let leading: Data
+
+    init(
+        keyID: SealingKeyID, segmentSize: Int, noncePrefix: Data, sealID: SealID, commitment: Data,
+        algorithm: UInt8 = SealedFormat.algorithmAES256GCM
+    ) {
+        var leading = SealedFormat.magic
+        leading.append(contentsOf: [SealedFormat.version, algorithm])
+        self.leading = leading
+        self.keyID = keyID
+        self.segmentSize = segmentSize
+        self.noncePrefix = noncePrefix
+        self.sealID = sealID
+        self.commitment = commitment
+    }
+
+    /// Reads the header at the start of `blob`.
+    /// - Throws: ``SealedStoreError/unsupportedFormat`` for a short input, wrong magic, format or
+    ///   segment size; ``SealedStoreError/algorithmNotAllowed`` for an algorithm the policy refuses.
+    static func parse(
+        _ blob: Data, policy: SealedAlgorithmPolicy, segmentSize expectedSegmentSize: Int = SealedFormat.segmentSize
+    ) throws(SealedStoreError) -> SealedHeaderFields {
+        let bytes = Data(blob.prefix(SealedFormat.headerLength))
+        guard bytes.count == SealedFormat.headerLength else { throw .unsupportedFormat }
+        guard bytes.prefix(4) == SealedFormat.magic, bytes[4] == SealedFormat.version else { throw .unsupportedFormat }
+        guard policy.allows(bytes[5]) else { throw .algorithmNotAllowed }
+        let size = bytes[SealedFormat.segmentSizeRange].reduce(0) { ($0 << 8) | Int($1) }
+        guard size == expectedSegmentSize else { throw .unsupportedFormat }
+        return SealedHeaderFields(
+            keyID: try SealingKeyID(rawValue: bytes[SealedFormat.keyIDRange]),
+            segmentSize: size,
+            noncePrefix: Data(bytes[SealedFormat.noncePrefixRange]),
+            sealID: try SealID(rawValue: bytes[SealedFormat.saltRange]),
+            commitment: Data(bytes[SealedFormat.commitmentRange]),
+            algorithm: bytes[5]
+        )
+    }
+
+    /// Header bytes 0..<33, bound into the key derivation's info.
+    var derivationPrefix: Data {
+        var out = leading
+        out.append(keyID.rawValue)
+        let size = UInt32(truncatingIfNeeded: segmentSize)
+        out.append(contentsOf: [UInt8(size >> 24), UInt8((size >> 16) & 0xFF), UInt8((size >> 8) & 0xFF), UInt8(size & 0xFF)])
+        out.append(noncePrefix)
+        return out
+    }
+
+    /// All 97 header bytes.
+    func serialized() -> Data {
+        var out = derivationPrefix
+        out.append(sealID.rawValue)
+        out.append(commitment)
+        return out
+    }
+}
+
+/// The algorithms a reader accepts. Version 1 has exactly one.
+public struct SealedAlgorithmPolicy: Sendable {
+    let allowed: Set<UInt8>
+
+    /// AES-256-GCM segments keyed by HKDF-SHA384 (algorithm byte `0x01`), the only algorithm in
+    /// format version 1.
+    public static let aes256GCM = SealedAlgorithmPolicy(allowed: [SealedFormat.algorithmAES256GCM])
+
+    func allows(_ algorithm: UInt8) -> Bool { allowed.contains(algorithm) }
+}
+
+/// One seal's identity: its random 32-byte salt, authenticated as part of the blob.
+///
+/// Not secret. A freshness anchor stores the current one for a context, so an older genuine file
+/// put back in place is noticed.
+public struct SealID: Hashable, Sendable {
+    /// The 32 bytes.
+    public let rawValue: Data
+
+    /// A seal ID read back from storage.
+    /// - Throws: ``SealedStoreError/unsupportedFormat`` unless `rawValue` is 32 bytes.
+    public init(rawValue: Data) throws(SealedStoreError) {
+        guard rawValue.count == SealedFormat.saltLength else { throw .unsupportedFormat }
+        self.rawValue = Data(rawValue)
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedDerivation.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+
+/// The key derivation of design section 4.1: HKDF-SHA384 from the master key, with the seal's salt
+/// as the HKDF salt and the label, header bytes 0..<33 and the encoded context as the info.
+enum SealedDerivation {
+    /// The label that opens the info, naming the format so no other use of a master key derives the
+    /// same bytes.
+    static let label = Data("SwiftSealedStore v1".utf8)
+    /// Bytes derived per seal: a 32-byte segment key, then a 32-byte commitment.
+    static let outputLength = 64
+    /// HKDF-SHA384 produces at most 255 hash lengths (RFC 5869, section 2.3).
+    static let maximumOutput = 255 * 48
+
+    /// The segment key and the key commitment for one seal.
+    struct Derived {
+        let sealKey: SymmetricKey
+        let commitment: Data
+    }
+
+    /// Derives the segment key and the commitment for the header and context.
+    /// - Throws: ``SealedStoreError/unsupportedFormat`` only if HKDF refused the 64-byte length,
+    ///   which it cannot; this throws rather than continuing with a key that was never derived.
+    static func derive(master: SymmetricKey, header: SealedHeaderFields, context: SealingContext) throws(SealedStoreError) -> Derived {
+        var info = label
+        info.append(header.derivationPrefix)
+        info.append(context.encoded)
+        guard let okm = hkdfSHA384(ikm: master, salt: header.sealID.rawValue, info: info, outputByteCount: outputLength) else {
+            throw .unsupportedFormat
+        }
+        return Derived(sealKey: SymmetricKey(data: okm.prefix(32)), commitment: Data(okm.suffix(32)))
+    }
+
+    /// HKDF-SHA384, or `nil` for a length HKDF cannot produce. Exposed to tests for Wycheproof's vectors.
+    static func hkdfSHA384(ikm: SymmetricKey, salt: Data, info: Data, outputByteCount: Int) -> Data? {
+        guard (0...maximumOutput).contains(outputByteCount) else { return nil }
+        guard outputByteCount > 0 else { return Data() }
+        let key = HKDF<SHA384>.deriveKey(inputKeyMaterial: ikm, salt: salt, info: info, outputByteCount: outputByteCount)
+        return Data(key.withUnsafeBytes { buffer in buffer.map { $0 } })
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedSegments.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+
+/// The segment layer of design section 4.3: Tink's AES-GCM-HKDF streaming layer, exactly.
+///
+/// Segment *i* is AES-GCM under the seal's one-use key, with the nonce
+/// `prefix ‖ be32(i) ‖ last` and no associated data (the header and context are bound in the key).
+/// Segment 0 shares its ciphertext size with the header; every segment but the last is full; only
+/// segment 0 may be empty; at most 2^32 segments.
+///
+/// Values and streams both use this. The segment size and header length are parameters so Tink's
+/// published vectors (segment sizes 64 to 128, a 24- or 40-byte header) can test it; the format
+/// itself always uses 65,536 and 97.
+enum SealedSegments {
+    static let tagLength = 16
+    static let noncePrefixLength = 7
+    static let maximumSegments = UInt64(UInt32.max) + 1
+
+    /// Plaintext capacity of segment 0 and of every later segment.
+    /// - Throws: ``SealedStoreError/unsupportedFormat`` if segment 0 would hold no plaintext.
+    static func capacities(segmentSize: Int, headerLength: Int) throws(SealedStoreError) -> (first: Int, later: Int) {
+        let first = segmentSize - headerLength - tagLength
+        let later = segmentSize - tagLength
+        guard headerLength >= 0, first >= 1, later >= 1 else { throw .unsupportedFormat }
+        return (first, later)
+    }
+
+    /// How many segments a plaintext of this length takes, in 64 bits so 2^32 fits on every platform.
+    /// - Throws: ``SealedStoreError/tooLarge`` past 2^32 segments.
+    static func segmentCount(plaintextLength: UInt64, segmentSize: Int, headerLength: Int) throws(SealedStoreError) -> UInt64 {
+        let (first, later) = try capacities(segmentSize: segmentSize, headerLength: headerLength)
+        let firstCapacity = UInt64(first)
+        guard plaintextLength > firstCapacity else { return 1 }
+        let laterCapacity = UInt64(later)  // at least 1, checked by capacities
+        let rest = plaintextLength - firstCapacity
+        let count = 1 + rest / laterCapacity + (rest % laterCapacity == 0 ? 0 : 1)
+        guard count <= maximumSegments else { throw .tooLarge }
+        return count
+    }
+
+    /// The 12-byte nonce for segment `index`.
+    static func nonce(prefix: Data, index: UInt32, isLast: Bool) throws(SealedStoreError) -> Data {
+        guard prefix.count == noncePrefixLength else { throw .unsupportedFormat }
+        var nonce = Data(prefix)
+        nonce.append(contentsOf: [UInt8(index >> 24), UInt8((index >> 16) & 0xFF), UInt8((index >> 8) & 0xFF), UInt8(index & 0xFF)])
+        nonce.append(isLast ? 0x01 : 0x00)
+        return nonce
+    }
+
+    /// Seals a whole plaintext into its segments, each `ciphertext ‖ tag`.
+    static func seal(
+        _ plaintext: Data, key: SymmetricKey, noncePrefix: Data, segmentSize: Int, headerLength: Int
+    ) throws(SealedStoreError) -> [Data] {
+        let (first, later) = try capacities(segmentSize: segmentSize, headerLength: headerLength)
+        let count = try segmentCount(plaintextLength: UInt64(plaintext.count), segmentSize: segmentSize, headerLength: headerLength)
+        var segments: [Data] = []
+        var offset = plaintext.startIndex
+        var index: UInt64 = 0
+        while index < count {
+            let end = min(offset + (index == 0 ? first : later), plaintext.endIndex)
+            let isLast = index == count - 1
+            segments.append(try sealSegment(plaintext[offset..<end], key: key, noncePrefix: noncePrefix, index: UInt32(truncatingIfNeeded: index), isLast: isLast))
+            offset = end
+            index += 1
+        }
+        return segments
+    }
+
+    /// Opens the segments that follow the header, releasing plaintext only after each tag verifies
+    /// and reporting success only after a segment flagged final verifies at the end.
+    /// - Throws: ``SealedStoreError/authenticationFailed`` for anything cut, edited, dropped, repeated,
+    ///   reordered or spliced.
+    static func open(
+        _ body: Data, key: SymmetricKey, noncePrefix: Data, segmentSize: Int, headerLength: Int
+    ) throws(SealedStoreError) -> Data {
+        let (first, later) = try capacities(segmentSize: segmentSize, headerLength: headerLength)
+        var plaintext = Data()
+        var offset = body.startIndex
+        var index: UInt64 = 0
+        repeat {
+            let remaining = body.endIndex - offset
+            let take = min((index == 0 ? first : later) + tagLength, remaining)
+            let isLast = take == remaining
+            // A segment is at least a tag; only segment 0 may be a bare tag.
+            guard take >= tagLength, index == 0 || take > tagLength, index < maximumSegments else { throw .authenticationFailed }
+            let segment = body[offset..<(offset + take)]
+            plaintext.append(try openSegment(segment, key: key, noncePrefix: noncePrefix, index: UInt32(truncatingIfNeeded: index), isLast: isLast))
+            offset += take
+            index += 1
+        } while offset < body.endIndex
+        return plaintext
+    }
+
+    /// Seals one segment.
+    static func sealSegment(_ chunk: Data, key: SymmetricKey, noncePrefix: Data, index: UInt32, isLast: Bool) throws(SealedStoreError) -> Data {
+        try sealOne(chunk, key: key, nonce: try nonce(prefix: noncePrefix, index: index, isLast: isLast))
+    }
+
+    /// Opens one segment.
+    static func openSegment(_ segment: Data, key: SymmetricKey, noncePrefix: Data, index: UInt32, isLast: Bool) throws(SealedStoreError) -> Data {
+        try openOne(segment, key: key, nonce: try nonce(prefix: noncePrefix, index: index, isLast: isLast))
+    }
+
+    /// AES-GCM with a given 12-byte nonce and no associated data: `ciphertext ‖ tag`.
+    static func sealOne(_ plaintext: Data, key: SymmetricKey, nonce: Data) throws(SealedStoreError) -> Data {
+        do {
+            let box = try AES.GCM.seal(plaintext, using: key, nonce: AES.GCM.Nonce(data: nonce))
+            var out = Data(box.ciphertext)
+            out.append(box.tag)
+            return out
+        } catch {
+            // Only a key or nonce of the wrong size reaches here; nothing secret is in the error.
+            throw .unsupportedFormat
+        }
+    }
+
+    /// Opens `ciphertext ‖ tag` with a given 12-byte nonce and no associated data.
+    static func openOne(_ sealed: Data, key: SymmetricKey, nonce: Data) throws(SealedStoreError) -> Data {
+        guard sealed.count >= tagLength else { throw .authenticationFailed }
+        do {
+            let box = try AES.GCM.SealedBox(
+                nonce: AES.GCM.Nonce(data: nonce),
+                ciphertext: sealed.prefix(sealed.count - tagLength),
+                tag: sealed.suffix(tagLength)
+            )
+            return try AES.GCM.open(box, using: key)
+        } catch {
+            throw .authenticationFailed
+        }
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedValue.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+
+/// Seals and opens whole values in memory.
+///
+/// A sealed value is a 97-byte header followed by AES-256-GCM segments, under a key derived for this
+/// one seal from the ring's master key, the header and the ``SealingContext``. Opening checks the
+/// header, finds the key by its ID, compares the key commitment, and only then opens the segments.
+///
+/// ```swift
+/// import Crypto
+/// import SwiftSealedStore
+///
+/// let masterKey = SymmetricKey(size: .bits256)  // in practice, loaded from the caller's key store
+/// let keys = try SealingKeyRing(active: masterKey)
+/// let context = try SealingContext(namespace: "swiftpushinbox", purpose: "history")
+/// let sealed = try SealedValue.seal(Data("hello".utf8), context: context, keys: keys)
+/// let opened = try SealedValue.open(sealed, context: context, keys: keys)
+/// ```
+public enum SealedValue {
+
+    /// What opening a sealed value gives back.
+    public struct Opened: Sendable {
+        /// The authenticated plaintext.
+        public let plaintext: Data
+        /// The key the value was sealed with.
+        public let keyID: SealingKeyID
+        /// This seal's identity, for a freshness anchor.
+        public let sealID: SealID
+        /// True when the value was sealed with a retired key or is in a legacy format: write it back
+        /// with ``reseal(_:context:keys:legacy:asOf:)``.
+        public let needsResealing: Bool
+    }
+
+    /// Seals `plaintext` for `context` under the ring's active key, with a fresh random salt and
+    /// nonce prefix.
+    /// - Throws: ``SealedStoreError/tooLarge`` past 2^32 segments.
+    public static func seal(_ plaintext: Data, context: SealingContext, keys: SealingKeyRing) throws(SealedStoreError) -> Data {
+        try seal(plaintext, context: context, keys: keys, salt: randomBytes(SealedFormat.saltLength), noncePrefix: randomBytes(7))
+    }
+
+    /// Opens a sealed value.
+    /// - Parameters:
+    ///   - sealed: The blob ``seal(_:context:keys:)`` produced.
+    ///   - context: The context it was sealed for.
+    ///   - keys: A ring holding the key it was sealed with, active or retired.
+    ///   - policy: The algorithms accepted.
+    ///   - legacy: A pre-package format to accept as well, during a migration window. A blob that
+    ///     does not start `SEAL`, or one that does and fails as a sealed blob, is then tried as
+    ///     legacy; if that fails too, the sealed path's error is thrown.
+    ///   - now: The moment retired keys' expiry is judged at.
+    /// - Throws: In the order checked: ``SealedStoreError/unsupportedFormat`` or
+    ///   ``SealedStoreError/algorithmNotAllowed`` from the header; ``SealedStoreError/unknownKeyID(_:)``
+    ///   or ``SealedStoreError/retiredKeyExpired(_:)`` from the ring; then
+    ///   ``SealedStoreError/authenticationFailed`` for anything else.
+    public static func open(
+        _ sealed: Data, context: SealingContext, keys: SealingKeyRing,
+        policy: SealedAlgorithmPolicy = .aes256GCM, legacy: LegacyFormat? = nil, asOf now: Date = Date()
+    ) throws(SealedStoreError) -> Opened {
+        guard let legacy else { return try openSealed(sealed, context: context, keys: keys, policy: policy, asOf: now) }
+        guard sealed.prefix(4) == SealedFormat.magic else { return try legacy.open(sealed) }
+        do {
+            return try openSealed(sealed, context: context, keys: keys, policy: policy, asOf: now)
+        } catch {
+            // One legacy blob in 2^32 starts `SEAL` by chance: try it as legacy before giving up,
+            // and if that fails as well, report the sealed path's error.
+            do {
+                return try legacy.open(sealed)
+            } catch _ {
+                throw error
+            }
+        }
+    }
+
+    /// The sealed format alone: design section 4.5, steps 1 to 3.
+    static func openSealed(
+        _ sealed: Data, context: SealingContext, keys: SealingKeyRing, policy: SealedAlgorithmPolicy, asOf now: Date
+    ) throws(SealedStoreError) -> Opened {
+        guard sealed.count >= SealedFormat.minimumSealedLength else { throw .unsupportedFormat }
+        let header = try SealedHeaderFields.parse(sealed, policy: policy)
+        let entry = try keys.entry(for: header.keyID, asOf: now)
+        let derived = try SealedDerivation.derive(master: entry.key, header: header, context: context)
+        guard ConstantTime.equal(derived.commitment, header.commitment) else { throw .authenticationFailed }
+        let plaintext = try SealedSegments.open(
+            Data(sealed.dropFirst(SealedFormat.headerLength)), key: derived.sealKey, noncePrefix: header.noncePrefix,
+            segmentSize: SealedFormat.segmentSize, headerLength: SealedFormat.headerLength
+        )
+        return Opened(plaintext: plaintext, keyID: header.keyID, sealID: header.sealID, needsResealing: !entry.isActive)
+    }
+
+    /// Seals with a given salt and nonce prefix: the oracle's vectors are made this way. Never used
+    /// with fixed values outside tests.
+    static func seal(
+        _ plaintext: Data, context: SealingContext, keys: SealingKeyRing, salt: Data, noncePrefix: Data
+    ) throws(SealedStoreError) -> Data {
+        let header = try makeHeader(keys: keys, context: context, salt: salt, noncePrefix: noncePrefix)
+        var blob = header.fields.serialized()
+        let segments = try SealedSegments.seal(
+            plaintext, key: header.sealKey, noncePrefix: noncePrefix,
+            segmentSize: SealedFormat.segmentSize, headerLength: SealedFormat.headerLength
+        )
+        for segment in segments { blob.append(segment) }
+        return blob
+    }
+
+    /// The header for a new seal under the active key, and the segment key it derives.
+    static func makeHeader(
+        keys: SealingKeyRing, context: SealingContext, salt: Data, noncePrefix: Data
+    ) throws(SealedStoreError) -> (fields: SealedHeaderFields, sealKey: SymmetricKey) {
+        guard noncePrefix.count == 7 else { throw .unsupportedFormat }
+        let unsigned = SealedHeaderFields(
+            keyID: keys.activeID, segmentSize: SealedFormat.segmentSize, noncePrefix: noncePrefix,
+            sealID: try SealID(rawValue: salt), commitment: Data(count: 32)
+        )
+        let derived = try SealedDerivation.derive(master: keys.active.key, header: unsigned, context: context)
+        let fields = SealedHeaderFields(
+            keyID: unsigned.keyID, segmentSize: unsigned.segmentSize, noncePrefix: noncePrefix,
+            sealID: unsigned.sealID, commitment: derived.commitment
+        )
+        return (fields, derived.sealKey)
+    }
+
+    /// `count` bytes from swift-crypto's random source (a fresh random key's bytes).
+    static func randomBytes(_ count: Int) -> Data {
+        let key = SymmetricKey(size: .bits256)
+        return Data(key.withUnsafeBytes { buffer in buffer.prefix(count).map { $0 } })
+    }
+}
+
+/// Byte comparison whose work does not depend on where two inputs differ.
+enum ConstantTime {
+    /// True only when `lhs` and `rhs` have the same length and bytes. Every byte is visited and
+    /// combined with XOR and OR, with no early exit; only the lengths, which are public, can end it early.
+    static func equal(_ lhs: Data, _ rhs: Data) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        var difference: UInt8 = 0
+        for (left, right) in zip(lhs, rhs) {
+            difference |= left ^ right
+        }
+        return difference == 0
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedStreams.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+import SwiftSecureFileStore
+
+/// Writes a sealed file a segment at a time. Created by
+/// ``SealedFile/writeStream(to:context:keys:anchor:)``.
+///
+/// Plaintext is buffered until a full segment is known not to be the last; memory stays within one
+/// segment plus the chunk being written. ``finish()`` seals the final segment, records the anchor's
+/// pending seal, replaces the file atomically and records it as current. A writer dropped without
+/// ``finish()``, or one that failed, leaves the file as it was and no temporary file behind.
+///
+/// Single-owner and synchronous: not `Sendable`.
+public final class SealedStreamWriter {
+    private let path: String
+    private let context: SealingContext
+    private let anchor: (any FreshnessAnchor)?
+    private let replacement: StreamedReplace
+    private let sealID: SealID
+    private let sealKey: SymmetricKey
+    private let noncePrefix: Data
+    private var buffer = Data()
+    private var index: UInt32 = 0
+    private var isOpen = true
+
+    init(
+        path: String, context: SealingContext, anchor: (any FreshnessAnchor)?, replacement: StreamedReplace,
+        header: SealedHeaderFields, sealKey: SymmetricKey
+    ) throws(SealedStoreError) {
+        self.path = path
+        self.context = context
+        self.anchor = anchor
+        self.replacement = replacement
+        self.sealID = header.sealID
+        self.sealKey = sealKey
+        self.noncePrefix = header.noncePrefix
+        do {
+            try replacement.write(header.serialized())
+        } catch {
+            replacement.abandon()
+            throw SealedFile.mapped(error)
+        }
+    }
+
+    /// Appends plaintext.
+    /// - Throws: ``SealedStoreError/fileStore(_:)`` if the file layer fails or after ``finish()``;
+    ///   ``SealedStoreError/tooLarge`` past 2^32 segments. A failure abandons the write.
+    public func write(_ chunk: Data) throws(SealedStoreError) {
+        guard isOpen else { throw .fileStore(.writeFailed(path)) }
+        buffer.append(chunk)
+        while buffer.count > capacity {
+            let size = capacity
+            guard index < UInt32.max else { return try fail(.tooLarge) }
+            try emit(Data(buffer.prefix(size)), isLast: false)
+            buffer = Data(buffer.dropFirst(size))
+            index += 1
+        }
+    }
+
+    /// Seals what remains as the final segment and puts the file in place.
+    /// - Throws: As ``write(_:)``, and ``SealedStoreError/anchorFailed``. When that comes from
+    ///   recording the new seal as current, the file has already been replaced: the write took
+    ///   effect, its seal is pending, and the next read or write promotes it.
+    public func finish() throws(SealedStoreError) {
+        guard isOpen else { throw .fileStore(.writeFailed(path)) }
+        try emit(buffer, isLast: true)
+        buffer = Data()
+        if let anchor {
+            do {
+                try AnchorCall.run { try anchor.willReplace(context, with: sealID) }
+            } catch {
+                return try fail(error)
+            }
+        }
+        do {
+            try replacement.commit()
+        } catch {
+            return try fail(SealedFile.mapped(error))
+        }
+        isOpen = false
+        if let anchor { try AnchorCall.run { try anchor.didReplace(context, with: sealID) } }
+    }
+
+    private var capacity: Int { index == 0 ? SealedFormat.firstSegmentCapacity : SealedFormat.laterSegmentCapacity }
+
+    private func emit(_ plaintext: Data, isLast: Bool) throws(SealedStoreError) {
+        let segment: Data
+        do {
+            segment = try SealedSegments.sealSegment(plaintext, key: sealKey, noncePrefix: noncePrefix, index: index, isLast: isLast)
+            try replacement.write(segment)
+        } catch let error as SealedStoreError {
+            return try fail(error)
+        } catch {
+            return try fail(SealedFile.mapped(error))
+        }
+    }
+
+    private func fail(_ error: SealedStoreError) throws(SealedStoreError) {
+        isOpen = false
+        replacement.abandon()
+        throw error
+    }
+}
+
+/// Reads a sealed file a segment at a time. Created by
+/// ``SealedFile/readStream(_:context:keys:anchor:asOf:)``, which has already checked the header,
+/// key, commitment and anchor.
+///
+/// Each call to ``next()`` returns one segment's plaintext, only after its tag verifies, and `nil`
+/// only after the final segment has verified. A stream cut short, or with a segment dropped,
+/// repeated, reordered or edited, fails with ``SealedStoreError/authenticationFailed`` and stays failed.
+///
+/// Each segment is authentic, but the stream is not known to be complete until ``next()`` returns
+/// `nil`: a file cut at a segment boundary yields its first segments, then fails. Treat what has
+/// been read as tentative until then, or buffer it.
+///
+/// Single-owner and synchronous: not `Sendable`.
+public final class SealedStreamReader {
+    /// The key the file was sealed with.
+    public let keyID: SealingKeyID
+    /// This seal's identity.
+    public let sealID: SealID
+    /// True when the file was sealed with a retired key.
+    public let needsResealing: Bool
+
+    private enum State {
+        case reading
+        case finished
+        case failed
+    }
+
+    private let file: StreamedRead
+    private let sealKey: SymmetricKey
+    private let noncePrefix: Data
+    private var remaining: Int64
+    private var index: UInt32 = 0
+    private var state = State.reading
+
+    init(
+        file: StreamedRead, sealKey: SymmetricKey, noncePrefix: Data, remaining: Int64,
+        keyID: SealingKeyID, sealID: SealID, needsResealing: Bool
+    ) {
+        self.file = file
+        self.sealKey = sealKey
+        self.noncePrefix = noncePrefix
+        self.remaining = remaining
+        self.keyID = keyID
+        self.sealID = sealID
+        self.needsResealing = needsResealing
+    }
+
+    /// The next segment's plaintext, or `nil` once the final segment has authenticated.
+    /// - Throws: ``SealedStoreError/authenticationFailed``, now and on every later call.
+    public func next() throws(SealedStoreError) -> Data? {
+        switch state {
+        case .finished: return nil
+        case .failed: throw .authenticationFailed
+        case .reading: break
+        }
+        let capacity = (index == 0 ? SealedFormat.firstSegmentCapacity : SealedFormat.laterSegmentCapacity) + SealedSegments.tagLength
+        let take = min(Int64(capacity), remaining)
+        let isLast = take == remaining
+        guard take >= Int64(SealedSegments.tagLength), index == 0 || take > Int64(SealedSegments.tagLength) else {
+            throw markFailed()
+        }
+        let segment: Data
+        do {
+            segment = try file.read(upToCount: Int(take))
+        } catch {
+            // A read error mid-stream: the remaining segments cannot be verified.
+            throw markFailed()
+        }
+        guard Int64(segment.count) == take else { throw markFailed() }
+        let plaintext: Data
+        do {
+            plaintext = try SealedSegments.openSegment(segment, key: sealKey, noncePrefix: noncePrefix, index: index, isLast: isLast)
+        } catch {
+            throw markFailed()
+        }
+        remaining -= take
+        if isLast {
+            state = .finished
+            file.close()
+            return plaintext.isEmpty ? nil : plaintext
+        }
+        guard index < UInt32.max else { throw markFailed() }
+        index += 1
+        return plaintext
+    }
+
+    /// Fails the reader for good and gives the error to throw.
+    private func markFailed() -> SealedStoreError {
+        state = .failed
+        file.close()
+        return .authenticationFailed
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedFile.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+import SwiftSecureFileStore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Sealed values in files: owner-only, written by atomic replace, read with the ownership and
+/// permission checks of SwiftSecureFileStore, and optionally checked against a ``FreshnessAnchor``.
+///
+/// Whole files go through ``write(_:to:context:keys:anchor:)`` and
+/// ``read(_:context:keys:anchor:legacy:maxSize:asOf:)``; large ones through
+/// ``writeStream(to:context:keys:anchor:)`` and ``readStream(_:context:keys:anchor:asOf:)``, a
+/// segment at a time. Both produce the same bytes for the same plaintext.
+///
+/// Locking is the caller's: hold a `FileStoreLock` around a write when writers can race, and around
+/// an anchored read too, which otherwise can see the anchor before a concurrent write and the file
+/// after it, and report a false ``SealedStoreError/staleFile``.
+public enum SealedFile {
+
+    /// Reads and opens a sealed file.
+    /// - Parameters:
+    ///   - path: The file, named absolutely.
+    ///   - context: The context it was sealed for.
+    ///   - keys: A ring holding the key it was sealed with.
+    ///   - anchor: When given, the file must be the one it records as current or pending.
+    ///   - legacy: A pre-package format to accept as well, during a migration window.
+    ///   - maxSize: The largest file read into memory; use ``readStream(_:context:keys:anchor:asOf:)``
+    ///     for larger ones.
+    ///   - now: The moment retired keys' expiry is judged at.
+    /// - Returns: The opened value, or `nil` if there is no file and the anchor (if any) records none.
+    /// - Throws: ``SealedStoreError/missingFile`` if the anchor records a file that is not there;
+    ///   ``SealedStoreError/staleFile`` if the file is not the recorded one; ``SealedStoreError/tooLarge``;
+    ///   ``SealedStoreError/fileStore(_:)``; and whatever ``SealedValue/open(_:context:keys:policy:legacy:asOf:)`` throws.
+    public static func read(
+        _ path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil,
+        legacy: LegacyFormat? = nil, maxSize: Int = 16 * 1024 * 1024, asOf now: Date = Date()
+    ) throws(SealedStoreError) -> SealedValue.Opened? {
+        let recorded = try recordedState(anchor, context)
+        guard try exists(path) else {
+            if recorded?.current != nil { throw .missingFile }
+            return nil
+        }
+        let data: Data
+        do {
+            data = try SecureFileStore.read(path, maxSize: maxSize)
+        } catch {
+            throw mapped(error)
+        }
+        let opened = try SealedValue.open(data, context: context, keys: keys, legacy: legacy, asOf: now)
+        if let anchor { try AnchorCall.check(opened.sealID, against: recorded, anchor: anchor, context: context) }
+        return opened
+    }
+
+    /// Seals `plaintext` and atomically replaces the file with it, recording the new seal in the
+    /// anchor around the replace.
+    /// - Throws: ``SealedStoreError/anchorFailed``: the file is untouched if `willReplace` failed; if
+    ///   `didReplace` failed, the file was replaced and the next read or write promotes its seal;
+    ///   ``SealedStoreError/fileStore(_:)``, or a seal error.
+    public static func write(
+        _ plaintext: Data, to path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil
+    ) throws(SealedStoreError) {
+        let salt = SealedValue.randomBytes(SealedFormat.saltLength)
+        let blob = try SealedValue.seal(plaintext, context: context, keys: keys, salt: salt, noncePrefix: SealedValue.randomBytes(7))
+        let sealID = try SealID(rawValue: salt)
+        if let anchor {
+            try settlePending(path, context: context, anchor: anchor)
+            try AnchorCall.run { try anchor.willReplace(context, with: sealID) }
+        }
+        do {
+            try SecureFileStore.replace(path, with: blob)
+        } catch {
+            throw mapped(error)
+        }
+        if let anchor { try AnchorCall.run { try anchor.didReplace(context, with: sealID) } }
+    }
+
+    /// Begins writing a sealed file a segment at a time. Nothing at `path` changes until
+    /// ``SealedStreamWriter/finish()``; a writer dropped without it leaves the file as it was.
+    public static func writeStream(
+        to path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil
+    ) throws(SealedStoreError) -> SealedStreamWriter {
+        try writeStream(
+            to: path, context: context, keys: keys, anchor: anchor,
+            salt: SealedValue.randomBytes(SealedFormat.saltLength), noncePrefix: SealedValue.randomBytes(7)
+        )
+    }
+
+    /// ``writeStream(to:context:keys:anchor:)`` with a given salt and nonce prefix, for tests.
+    static func writeStream(
+        to path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)?, salt: Data, noncePrefix: Data
+    ) throws(SealedStoreError) -> SealedStreamWriter {
+        let header = try SealedValue.makeHeader(keys: keys, context: context, salt: salt, noncePrefix: noncePrefix)
+        if let anchor { try settlePending(path, context: context, anchor: anchor) }
+        let replacement: StreamedReplace
+        do {
+            replacement = try SecureFileStore.beginReplace(path)
+        } catch {
+            throw mapped(error)
+        }
+        return try SealedStreamWriter(
+            path: path, context: context, anchor: anchor, replacement: replacement, header: header.fields, sealKey: header.sealKey
+        )
+    }
+
+    /// Opens a sealed file to read a segment at a time.
+    ///
+    /// The header, key, commitment and anchor are all checked here, before any segment is read; each
+    /// segment is then released only after it authenticates.
+    /// - Returns: A reader, or `nil` if there is no file and the anchor (if any) records none.
+    /// - Throws: As ``read(_:context:keys:anchor:legacy:maxSize:asOf:)``, except that there is no size cap.
+    public static func readStream(
+        _ path: String, context: SealingContext, keys: SealingKeyRing, anchor: (any FreshnessAnchor)? = nil, asOf now: Date = Date()
+    ) throws(SealedStoreError) -> SealedStreamReader? {
+        let recorded = try recordedState(anchor, context)
+        guard try exists(path) else {
+            if recorded?.current != nil { throw .missingFile }
+            return nil
+        }
+        let file: StreamedRead
+        let headerBytes: Data
+        do {
+            file = try SecureFileStore.openForReading(path)
+            headerBytes = file.size >= Int64(SealedFormat.minimumSealedLength) ? try file.read(upToCount: SealedFormat.headerLength) : Data()
+        } catch {
+            throw mapped(error)
+        }
+        guard headerBytes.count == SealedFormat.headerLength else { throw .unsupportedFormat }
+        let header = try SealedHeaderFields.parse(headerBytes, policy: .aes256GCM)
+        let entry = try keys.entry(for: header.keyID, asOf: now)
+        let derived = try SealedDerivation.derive(master: entry.key, header: header, context: context)
+        guard ConstantTime.equal(derived.commitment, header.commitment) else { throw .authenticationFailed }
+        if let anchor { try AnchorCall.check(header.sealID, against: recorded, anchor: anchor, context: context) }
+        return SealedStreamReader(
+            file: file, sealKey: derived.sealKey, noncePrefix: header.noncePrefix,
+            remaining: file.size - Int64(SealedFormat.headerLength), keyID: header.keyID, sealID: header.sealID,
+            needsResealing: !entry.isActive
+        )
+    }
+
+    /// Deletes a sealed file, then tells the anchor. Removing a file that is not there is not an error.
+    /// - Throws: ``SealedStoreError/fileStore(_:)`` if the file could not be deleted;
+    ///   ``SealedStoreError/anchorFailed``.
+    public static func remove(_ path: String, context: SealingContext, anchor: (any FreshnessAnchor)? = nil) throws(SealedStoreError) {
+        guard isSafe(path) else { throw .fileStore(.unsafePath(path)) }
+        guard unlink(path) == 0 || errno == ENOENT else { throw .fileStore(.writeFailed(path)) }
+        if let anchor { try AnchorCall.run { try anchor.didRemove(context) } }
+    }
+
+    // MARK: - Helpers
+
+    static func recordedState(_ anchor: (any FreshnessAnchor)?, _ context: SealingContext) throws(SealedStoreError) -> AnchorState? {
+        guard let anchor else { return nil }
+        return try AnchorCall.run { try anchor.state(for: context) }
+    }
+
+    /// Promotes the anchor's pending seal if it is the one on disk: an earlier write landed and
+    /// crashed before ``FreshnessAnchor/didReplace(_:with:)``. Called before every anchored write, so
+    /// that write's own pending seal never displaces a landed one (review finding 1).
+    ///
+    /// The on-disk seal ID is read from the header without authenticating it. A forged header
+    /// carrying the pending ID can only make the anchor stricter: the older seal stops being
+    /// accepted, and the forged file still fails to open.
+    static func settlePending(_ path: String, context: SealingContext, anchor: any FreshnessAnchor) throws(SealedStoreError) {
+        guard let pending = try AnchorCall.run({ try anchor.state(for: context) })?.pending else { return }
+        guard try exists(path), try headerSealID(path) == pending.rawValue else { return }
+        try AnchorCall.run { try anchor.didReplace(context, with: pending) }
+    }
+
+    /// The seal ID bytes in the header of the file at `path`, or `nil` if it does not start with a
+    /// sealed header (a legacy or short file). Unauthenticated; see ``settlePending(_:context:anchor:)``.
+    /// - Throws: ``SealedStoreError/fileStore(_:)`` if the file layer refuses the file.
+    static func headerSealID(_ path: String) throws(SealedStoreError) -> Data? {
+        let file: StreamedRead
+        do {
+            file = try SecureFileStore.openForReading(path)
+        } catch {
+            throw mapped(error)
+        }
+        defer { file.close() }
+        let bytes: Data
+        do {
+            bytes = try file.read(upToCount: SealedFormat.headerLength)
+        } catch {
+            throw mapped(error)
+        }
+        guard bytes.count == SealedFormat.headerLength, bytes.prefix(4) == SealedFormat.magic else { return nil }
+        return Data(bytes[SealedFormat.saltRange])
+    }
+
+    /// Whether anything is at `path` (a link counts, and is refused later by the file layer).
+    static func exists(_ path: String) throws(SealedStoreError) -> Bool {
+        guard isSafe(path) else { throw .fileStore(.unsafePath(path)) }
+        return SecureFileStore.stamp(of: path) != nil
+    }
+
+    /// SwiftSecureFileStore's rule for a secure path: absolute, and never climbing upwards.
+    static func isSafe(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.contains("..")
+    }
+
+    /// The file layer's error as this package's: its size refusal is ``SealedStoreError/tooLarge``,
+    /// everything else is wrapped.
+    static func mapped(_ error: any Error) -> SealedStoreError {
+        guard let fileError = error as? FileStoreError else { return .fileStore(.unreadable("")) }
+        if case .tooLarge = fileError { return .tooLarge }
+        return .fileStore(fileError)
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/FreshnessAnchor.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Foundation
+
+/// What a freshness anchor records for one context: the seal that is current, and the one a write
+/// in progress is about to make current.
+public struct AnchorState: Sendable, Equatable {
+    /// The seal ID of the file last written through the anchor; `nil` while the first write of the
+    /// context is still pending.
+    public var current: SealID?
+    /// The seal ID of a write that recorded ``FreshnessAnchor/willReplace(_:with:)`` and has not yet
+    /// recorded ``FreshnessAnchor/didReplace(_:with:)``.
+    public var pending: SealID?
+
+    /// Creates a state.
+    public init(current: SealID?, pending: SealID? = nil) {
+        self.current = current
+        self.pending = pending
+    }
+}
+
+/// A small trusted store that says which seal of a context is current, so a genuine but older
+/// sealed file put back in place is detected (design section 4.4).
+///
+/// A sealed file cannot prove it is the latest one: an old copy authenticates too. The anchor
+/// lives somewhere an attacker who can write the sealed files cannot: the Keychain, a database out
+/// of their reach, a server. ``SealedFile`` calls it in this order:
+///
+/// - **Write:** ``willReplace(_:with:)``, the atomic replace, then ``didReplace(_:with:)``.
+/// - **Read:** ``state(for:)``; the file's seal ID must be `current` or `pending`, else
+///   ``SealedStoreError/staleFile``. A context with a recorded `current` whose file is gone is
+///   ``SealedStoreError/missingFile``; a file the anchor has never recorded is
+///   ``SealedStoreError/staleFile``. A file whose seal is `pending` is promoted with
+///   ``didReplace(_:with:)``: that write landed, and the older seal is no longer accepted.
+/// - **Before a write:** if a `pending` seal is the one on disk, it is promoted the same way, so a
+///   crashed write followed by a failed one never leaves the genuine file stale.
+/// - **Remove:** the file is deleted, then ``didRemove(_:)``.
+///
+/// `pending` makes a crash between the replace and ``didReplace(_:with:)`` read as success rather
+/// than as a rollback.
+///
+/// A ``SealedStoreError`` an anchor throws reaches the caller unchanged; any other error becomes
+/// ``SealedStoreError/anchorFailed``. ``SealedManifest`` is an anchor for many files under one.
+///
+/// **Not defended:** an attacker who can also write the anchor's store, or a restore of a whole
+/// device from a backup that carries both.
+public protocol FreshnessAnchor: Sendable {
+    /// The recorded state, or `nil` if nothing was ever written for `context`.
+    func state(for context: SealingContext) throws -> AnchorState?
+    /// Records `next` as pending, keeping the current seal (or none, for a first write) and
+    /// replacing any earlier pending seal: one that landed has already been promoted.
+    func willReplace(_ context: SealingContext, with next: SealID) throws
+    /// Records `next` as current and clears pending.
+    func didReplace(_ context: SealingContext, with next: SealID) throws
+    /// Forgets `context`.
+    func didRemove(_ context: SealingContext) throws
+}
+
+enum AnchorCall {
+    /// Runs an anchor call, passing a ``SealedStoreError`` through and turning anything else into
+    /// ``SealedStoreError/anchorFailed``.
+    static func run<T>(_ body: () throws -> T) throws(SealedStoreError) -> T {
+        do {
+            return try body()
+        } catch let error as SealedStoreError {
+            throw error
+        } catch {
+            throw .anchorFailed
+        }
+    }
+
+    /// Fails with ``SealedStoreError/staleFile`` unless `sealID` is the recorded current or pending
+    /// seal; promotes it when it is the pending one.
+    static func check(
+        _ sealID: SealID, against recorded: AnchorState?, anchor: any FreshnessAnchor, context: SealingContext
+    ) throws(SealedStoreError) {
+        guard let recorded, recorded.current == sealID || recorded.pending == sealID else { throw .staleFile }
+        if recorded.pending == sealID, recorded.current != sealID {
+            try run { try anchor.didReplace(context, with: sealID) }
+        }
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealedManifest.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Foundation
+
+/// A freshness anchor for many sealed files, kept as one sealed file under one root anchor
+/// (design section 4.4).
+///
+/// When an anchor entry per file does not fit the trusted store (a vault of many documents), the
+/// manifest maps each document's context to its current and pending seal IDs, and the root anchor
+/// guards only the manifest. Pass the manifest as the `anchor:` of each document's ``SealedFile``
+/// call. Rolling back a document is caught by the manifest; rolling back the manifest too is caught
+/// by the root.
+///
+/// **Cost:** every document write is two manifest writes (pending, then current), each an atomic
+/// replace of the whole manifest. **Locking:** hold one `FileStoreLock` around each document write
+/// and its manifest updates when writers can race; the manifest reads and rewrites itself without
+/// one.
+///
+/// Entries are keyed by the whole encoded context, so documents differing only in namespace or
+/// purpose never share one. The manifest is sealed: names do not appear in clear on disk.
+public final class SealedManifest: FreshnessAnchor {
+    /// Where the manifest is stored.
+    public let path: String
+    private let context: SealingContext
+    private let keys: SealingKeyRing
+    private let root: any FreshnessAnchor
+
+    /// Creates a manifest at `path`, sealed for `context`, guarded by `root`. Nothing is read or
+    /// written until the first use; a missing manifest that `root` has never recorded is empty.
+    /// - Throws: ``SealedStoreError/fileStore(_:)`` for a path that is not absolute.
+    public init(path: String, context: SealingContext, keys: SealingKeyRing, root: any FreshnessAnchor) throws(SealedStoreError) {
+        guard SealedFile.isSafe(path) else { throw .fileStore(.unsafePath(path)) }
+        self.path = path
+        self.context = context
+        self.keys = keys
+        self.root = root
+    }
+
+    /// The recorded state for a document.
+    public func state(for context: SealingContext) throws -> AnchorState? {
+        try load()[Self.key(context)]
+    }
+
+    /// Records a document write as pending.
+    public func willReplace(_ context: SealingContext, with next: SealID) throws {
+        var entries = try load()
+        let key = Self.key(context)
+        entries[key] = AnchorState(current: entries[key]?.current, pending: next)
+        try save(entries)
+    }
+
+    /// Records a document write as current.
+    public func didReplace(_ context: SealingContext, with next: SealID) throws {
+        var entries = try load()
+        entries[Self.key(context)] = AnchorState(current: next, pending: nil)
+        try save(entries)
+    }
+
+    /// Forgets a document.
+    public func didRemove(_ context: SealingContext) throws {
+        var entries = try load()
+        guard entries.removeValue(forKey: Self.key(context)) != nil else { return }
+        try save(entries)
+    }
+
+    // MARK: - Storage
+
+    private struct Entry: Codable {
+        let context: String
+        let current: String?
+        let pending: String?
+    }
+
+    private struct Contents: Codable {
+        let version: Int
+        let entries: [Entry]
+    }
+
+    private static func key(_ context: SealingContext) -> String { hex(context.encoded) }
+
+    private func load() throws(SealedStoreError) -> [String: AnchorState] {
+        guard let opened = try SealedFile.read(path, context: context, keys: keys, anchor: root, maxSize: Int.max) else { return [:] }
+        let contents: Contents
+        do {
+            contents = try JSONDecoder().decode(Contents.self, from: opened.plaintext)
+        } catch {
+            throw .unsupportedFormat
+        }
+        guard contents.version == 1 else { throw .unsupportedFormat }
+        var entries: [String: AnchorState] = [:]
+        for entry in contents.entries {
+            let current = try entry.current.map { text throws(SealedStoreError) in try SealID(rawValue: try Self.bytes(text)) }
+            let pending = try entry.pending.map { text throws(SealedStoreError) in try SealID(rawValue: try Self.bytes(text)) }
+            entries[entry.context] = AnchorState(current: current, pending: pending)
+        }
+        return entries
+    }
+
+    private func save(_ entries: [String: AnchorState]) throws(SealedStoreError) {
+        let list = entries.keys.sorted().compactMap { key in
+            entries[key].map { Entry(context: key, current: $0.current.map { Self.hex($0.rawValue) }, pending: $0.pending.map { Self.hex($0.rawValue) }) }
+        }
+        let data: Data
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            data = try encoder.encode(Contents(version: 1, entries: list))
+        } catch {
+            throw .unsupportedFormat
+        }
+        try SealedFile.write(data, to: path, context: context, keys: keys, anchor: root)
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { byte in
+            let digits = String(byte, radix: 16)
+            return digits.count == 1 ? "0" + digits : digits
+        }.joined()
+    }
+
+    private static func bytes(_ text: String) throws(SealedStoreError) -> Data {
+        let characters = Array(text.utf8)
+        guard characters.count.isMultiple(of: 2) else { throw .unsupportedFormat }
+        var out = Data(capacity: characters.count / 2)
+        var index = 0
+        while index < characters.count {
+            guard let byte = UInt8(String(decoding: characters[index..<(index + 2)], as: UTF8.self), radix: 16) else { throw .unsupportedFormat }
+            out.append(byte)
+            index += 2
+        }
+        return out
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/LegacyFormat.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Crypto
+import Foundation
+
+/// A format sealed before this package, opened only when a caller asks (design section 6).
+///
+/// swift-oauth's `EncryptedFileClientStorage`, SwiftMCPClient's `EncryptedFileRegistrationStore` and
+/// SwiftPushInbox's `HistorySealer` each wrote `AES.GCM.seal(plaintext, using: key).combined`: a
+/// 12-byte nonce, the ciphertext and a 16-byte tag, with no header. Pass one of these while a
+/// store's migration window is open; an opened legacy value has `needsResealing` set, so the
+/// caller writes it back in the sealed format. When the window closes, stop passing it and legacy
+/// blobs are ``SealedStoreError/unsupportedFormat``.
+///
+/// **A legacy blob is bound to no context.** While a format is passed, a legacy blob copied from
+/// another store under the same key, or an old copy put back over a migrated file, opens; and
+/// ``SealedValue/reseal(_:context:keys:legacy:asOf:)`` would then bind it to this context. With a
+/// ``FreshnessAnchor`` a legacy file reads ``SealedStoreError/staleFile``, since its seal ID was
+/// never recorded: migrate a store's files once, before adopting an anchor. Keep windows short, and
+/// do not reseal automatically during one unless the store's files are otherwise out of reach.
+///
+/// The legacy key is only ever used to decrypt, never to encrypt. It is carried here rather than
+/// taken from the ring because it need not be a 256-bit master key: swift-oauth accepted any AES key.
+public struct LegacyFormat: Sendable {
+    let key: SymmetricKey
+    let authenticating: Data?
+
+    /// swift-crypto's AES-GCM `combined` form under `key`, with the associated data the legacy
+    /// code used (none, for all three deployed stores).
+    public static func combinedAESGCM(key: SymmetricKey, authenticating: Data? = nil) -> LegacyFormat {
+        LegacyFormat(key: key, authenticating: authenticating)
+    }
+
+    /// Opens a legacy blob.
+    /// - Throws: ``SealedStoreError/authenticationFailed`` for anything that does not open.
+    func open(_ blob: Data) throws(SealedStoreError) -> SealedValue.Opened {
+        let plaintext: Data
+        do {
+            let box = try AES.GCM.SealedBox(combined: blob)
+            if let authenticating {
+                plaintext = try AES.GCM.open(box, using: key, authenticating: authenticating)
+            } else {
+                plaintext = try AES.GCM.open(box, using: key)
+            }
+        } catch {
+            throw .authenticationFailed
+        }
+        // A legacy blob has no salt; its identity is the SHA-256 of the whole blob.
+        let sealID = try SealID(rawValue: Data(SHA256.hash(data: blob)))
+        return SealedValue.Opened(plaintext: plaintext, keyID: SealingKeyID(master: key), sealID: sealID, needsResealing: true)
+    }
+}
+
+================================================================================
+FILE: Sources/SwiftSealedStore/SealingContext.swift   (commit c63d6fb, tag 0.1.0)
+================================================================================
+import Foundation
+
+/// What a sealed value is for: bound into its key, so a value sealed for one context never opens
+/// as another.
+///
+/// The namespace names the package or application (`swiftpushinbox`), the purpose names the kind
+/// of value (`history`), and the optional subject names the one value (a user, a path).
+///
+/// Encoded as `0x01`, a 1-byte length and the namespace, a 1-byte length and the purpose, then
+/// `0x00` for no subject or `0x01`, a 1-byte length and the subject. The lengths keep
+/// `("ab", "c")` and `("a", "bc")` apart, and an empty subject apart from no subject.
+///
+/// The subject is normalized to Unicode NFC first, so the same name typed or stored in decomposed
+/// form (`e` and a combining accent, as some file systems return paths) names the same context.
+public struct SealingContext: Hashable, Sendable {
+    /// The package or application, 1 to 64 characters from `a-z 0-9 . -`.
+    public let namespace: String
+    /// The kind of value, 1 to 64 characters from `a-z 0-9 . -`.
+    public let purpose: String
+    /// The one value in NFC, 0 to 128 UTF-8 bytes once normalized; `nil` when the context names a
+    /// kind, not one value.
+    public let subject: String?
+
+    /// The encoding bound into the key derivation.
+    let encoded: Data
+
+    static let maximumNameLength = 64
+    static let maximumSubjectBytes = 128
+
+    /// Creates a context.
+    /// - Throws: ``SealedStoreError/invalidContext`` if a part breaks the rules above.
+    public init(namespace: String, purpose: String, subject: String? = nil) throws(SealedStoreError) {
+        guard Self.isValidName(namespace), Self.isValidName(purpose) else { throw .invalidContext }
+        let subject = subject.map { $0.precomposedStringWithCanonicalMapping }
+        let subjectBytes = subject.map { Array($0.utf8) }
+        if let subjectBytes, subjectBytes.count > Self.maximumSubjectBytes { throw .invalidContext }
+        self.namespace = namespace
+        self.purpose = purpose
+        self.subject = subject
+        var encoded = Data([0x01, UInt8(namespace.utf8.count)])
+        encoded.append(contentsOf: namespace.utf8)
+        encoded.append(UInt8(purpose.utf8.count))
+        encoded.append(contentsOf: purpose.utf8)
+        if let subjectBytes {
+            encoded.append(contentsOf: [0x01, UInt8(subjectBytes.count)])
+            encoded.append(contentsOf: subjectBytes)
+        } else {
+            encoded.append(0x00)
+        }
+        self.encoded = encoded
+    }
+
+    static func isValidName(_ name: String) -> Bool {
+        let bytes = Array(name.utf8)
+        guard (1...maximumNameLength).contains(bytes.count) else { return false }
+        return bytes.allSatisfy { byte in
+            (0x61...0x7A).contains(byte) || (0x30...0x39).contains(byte) || byte == 0x2E || byte == 0x2D
+        }
+    }
+}
+
