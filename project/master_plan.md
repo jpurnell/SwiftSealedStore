@@ -1,7 +1,7 @@
 # SwiftSealedStore Master Plan
 
 **Purpose:** Source of truth for what this package is, its architecture and its roadmap.
-**Last Updated:** 2026-12-22. Revision 4 of the design written after the outside review and the standard-constructions investigation, and **approved** the same day (key commitment and `SealedManifest` added on the owner's answers); no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed. Later the same day: SwiftSecureFileStore 1.2.0 (streamed read and replace) released; dependency and roadmap reconciled.
+**Last Updated:** 2026-12-22, evening: reconciled for **0.1.0**. Module structure and key-type tables now describe the shipped code (the planned list named seven files and the key ID as HMAC-SHA-256; both were stale); roadmap items 1 to 4 struck through as done; a Current Status section added; the separate-agent review's outcome recorded. Earlier the same day: Revision 4 of the design written after the outside review and the standard-constructions investigation, and **approved** the same day (key commitment and `SealedManifest` added on the owner's answers); no implementation beyond the scaffold's header constants (which describe revision 3's 66-byte header and will change). Reconciled: mission, data flow, decisions and roadmap now describe revision 4; revision 3's statements struck through where they changed. Later the same day: SwiftSecureFileStore 1.2.0 (streamed read and replace) released; dependency and roadmap reconciled.
 
 ---
 
@@ -29,27 +29,37 @@ One reviewed way to encrypt a value or a file at rest with a symmetric key, so e
 - **Dependencies:** SwiftSecureFileStore ~~1.1.0~~ **1.2.0** or later (file locking, atomic replace, permission checks; 1.2.0 adds streamed read and replace, released 2026-12-22); swift-crypto 5.2.0 or later; swift-docc-plugin.
 - **Testing:** Swift Testing. Reference truth is independent of this code: Wycheproof (HKDF-SHA384, HMAC-SHA-384, AES-GCM), NIST SP 800-38D, Tink's streaming vectors for the segment layer, and a Python `cryptography` oracle; see the proposal's section 10. (~~RFC 5869 HKDF vectors~~: SHA-256 only, so they no longer apply.)
 
-### Module Structure (planned; only `SealedFormat.swift` exists)
+### Module Structure (as shipped in 0.1.0)
 
 ```
 Sources/SwiftSealedStore/
-├── SealedFormat.swift        header layout constants (exists)
-├── SealingKeyRing.swift      one active key, retired keys, fingerprint IDs
-├── SealingContext.swift      typed context: namespace, purpose, optional subject
-├── SealedValue.swift         seal and open
-├── SealedFile.swift          read and write through SecureFileStore
-├── LegacyFormat.swift        opt-in readers for the unversioned formats
-└── SealedStoreError.swift    a new error type (not cases on FileStoreError)
+├── SealedFormat.swift        header layout, SealedHeaderFields, SealedAlgorithmPolicy, SealID
+├── SealedDerivation.swift    HKDF-SHA384: segment key and key commitment (internal)
+├── SealedSegments.swift      Tink's segment layer: capacities, nonces, seal/open (internal)
+├── SealingKeyID.swift        HMAC-SHA-384 fingerprint
+├── SealingKeyRing.swift      one active key, retired keys with expiry
+├── SealingContext.swift      typed context: namespace, purpose, optional NFC subject
+├── SealedValue.swift         seal and open a value
+├── SealedHeader.swift        peek (unauthenticated key ID) and reseal
+├── SealedFile.swift          whole and streamed files through SecureFileStore; remove
+├── SealedStreams.swift       SealedStreamWriter, SealedStreamReader
+├── FreshnessAnchor.swift     AnchorState, the anchor protocol
+├── SealedManifest.swift      many files under one root anchor
+├── LegacyFormat.swift        opt-in reader for the unheadered AES-GCM blobs
+└── SealedStoreError.swift    this package's errors (not cases on FileStoreError)
 ```
 
 ### Key Types (proposal section 4)
 | Type | Purpose |
 |---|---|
-| `SealingKeyID` | 16-byte HMAC-SHA-256 fingerprint of a master key |
-| `SealingKeyRing` | the active key and any retired keys |
-| `SealingContext` | what a blob is for; bound into the derived key and the AAD |
-| `SealedValue`, `SealedFile` | seal and open a value; read and write a sealed file |
-| `LegacyFormat` | how to open a pre-versioned blob |
+| `SealingKeyID` | 16-byte ~~HMAC-SHA-256~~ HMAC-SHA-384 fingerprint of a master key |
+| `SealingKeyRing`, `RetiredSealingKey` | the active key and retired keys, each with an optional `notAfter` |
+| `SealingContext` | what a blob is for; bound into the derived key ~~and the AAD~~ (revision 4 binds it through the HKDF info; segments have no AAD) |
+| `SealedValue`, `SealedFile` | seal and open a value; read and write a sealed file, whole or streamed |
+| `SealedStreamWriter`, `SealedStreamReader` | a segment at a time |
+| `FreshnessAnchor`, `AnchorState`, `SealedManifest` | rollback and deletion detection |
+| `SealedHeader` | `peek` a blob's key ID; `SealedValue.reseal` |
+| `LegacyFormat` | how to open a pre-versioned blob, with its own key |
 
 ### Data Flow
 `plaintext` → fresh 32-byte salt and 7-byte nonce prefix → HKDF-SHA384(master key, salt, info = label ‖ header[0..<33] ‖ encoded context) → one-use key → AES-256-GCM segments of 65,536 ciphertext bytes, nonce = prefix ‖ index ‖ last-flag, no AAD → `SEAL` header (97 bytes, ending in a 32-byte key commitment) ‖ segments. (Revision 3: ~~HKDF-SHA256, a single GCM call, AAD = header ‖ context, a 66-byte header~~.)
@@ -70,12 +80,26 @@ Sources/SwiftSealedStore/
 
 ---
 
+## Current Status (0.1.0, 2026-12-22)
+
+- [x] Format version 1: header, HKDF-SHA384 derivation, key commitment, Tink segment layer.
+- [x] `SealingContext`, `SealingKeyID`, `SealingKeyRing` with expiry.
+- [x] `SealedValue` (seal, open, reseal), `SealedHeader.peek`.
+- [x] `SealedFile` whole and streamed, `remove`; `FreshnessAnchor`, `SealedManifest`.
+- [x] `LegacyFormat`, with fixtures from each consumer's own code.
+- [x] Separate-agent review; its four defects fixed with regression tests (design, "The separate-agent review").
+- [x] 95 tests: macOS, iOS / tvOS / watchOS / visionOS simulators. Gate 0 errors, 0 warnings.
+- [ ] Linux (Starscream) with all 95 tests: last passed at 80 (`e1828e9`), before slice 7 and the review fixes.
+- [x] DocC Sealing Guide.
+- [ ] Outside review of revision 4's additions (reviewer and timing to confirm, question 11).
+- [ ] First consumer migration (SwiftPushInbox).
+
 ## Roadmap
 
 1. ~~Owner approval of revision 4~~: approved 2026-12-22; `project/plans/upcoming/SealedStore.md`.
 2. ~~SwiftSecureFileStore 1.2.0: streamed read and replace (a release of its own).~~ Shipped 2026-12-22.
-3. Tests first from independent fixtures, then the header, key ID and ring (with expiry), context, segment layer, `SealedValue`, `SealedHeader`, `SealedFile` with anchors and streams, `LegacyFormat`.
-4. Separate-agent review of the header, info layout, segment layer and anchors; Linux and five Apple platforms; gate 0 errors and 0 warnings.
+3. ~~Tests first from independent fixtures, then the header, key ID and ring (with expiry), context, segment layer, `SealedValue`, `SealedHeader`, `SealedFile` with anchors and streams, `LegacyFormat`.~~ Done 2026-12-22. One lapse recorded honestly: slice 3's tests were written but not run red before its code.
+4. ~~Separate-agent review of the header, info layout, segment layer and anchors; Linux and five Apple platforms; gate 0 errors and 0 warnings.~~ Done 2026-12-22. The review found the cryptography sound; its defects were in the anchor state machine and were fixed before tagging.
 5. Tag 0.1.0. Migrate SwiftPushInbox against it (the first real consumer); the further outside look at revision 4's additions; then 1.0.0 (not waiting for VaultMCP).
 6. Migrations: SwiftIdentity (replacement), then swift-oauth and SwiftMCPClient together, then VaultMCP's restricted tier once its own design (items 4.1, 4.2) is settled; each in its own package and release.
 

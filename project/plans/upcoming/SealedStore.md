@@ -1,6 +1,6 @@
 # Design Proposal: SwiftSealedStore, shared at-rest encryption
 
-**Status:** **Approved**, revision 4, 2026-12-22 (the owner: "ok, this is good", with answers to every section 15 question; key commitment and `SealedManifest` added on those answers). **This is the live copy.**
+**Status:** **Approved**, revision 4, 2026-12-22 (the owner: "ok, this is good", with answers to every section 15 question; key commitment and `SealedManifest` added on those answers). **This is the live copy.** **Implemented in 0.1.0** (2026-12-22): see "Implementation notes" and "The separate-agent review" near the end for where the code settled or corrected this text.
 **Written by:** the SwiftSealedStore sessions of 2026-12-21 and 2026-12-22. Claims about the existing implementations are from reading their source; UNVERIFIED marks the rest.
 **Reads with:** `development-guidelines-project/plans/proposals/PostQuantumMigration.md` (rules 1 to 9, the algorithm table, owner decision 7); `project/docs/technical/reviews/` (the outside review and its triage); `project/docs/technical/StandardConstructionsInvestigation.md` (Tink, age and the other standard constructions); stack-map gap `seal` (#15), capability `sealed-store`.
 **Estimate:** about 4 to 6 agent-days for the package (streaming and freshness anchors roughly double revision 3's scope), its Linux and Apple-platform runs, and SwiftSecureFileStore 1.2.0. The five migrations are separate. UNVERIFIED guess.
