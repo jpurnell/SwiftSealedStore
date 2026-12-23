@@ -2,7 +2,7 @@
 
 Shared at-rest encryption for the portfolio: seal a value or stream a file with AES-256-GCM, a versioned header, a key ID, a derived key and key commitment per seal, bound to a typed context, with optional rollback detection.
 
-**Status:** 0.1.0 (2026-12-22). The design is revision 4, approved 2026-12-22 (`project/plans/upcoming/SealedStore.md`). A separate-agent review was done before 0.1.0; an outside review of revision 4 comes before 1.0. The format is version 1 and will not change incompatibly without a new version byte.
+**Status:** 0.1.0 (2026-12-23). The design is revision 4, approved 2026-12-22 (`project/plans/upcoming/SealedStore.md`). A separate-agent review was done before 0.1.0; an outside review of revision 4 comes before 1.0. The format is version 1 and will not change incompatibly without a new version byte.
 
 **Platforms:** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux. The 95 tests pass on macOS, on the iOS, tvOS, watchOS and visionOS simulators, and on Linux (Swift 6.4.3).
 

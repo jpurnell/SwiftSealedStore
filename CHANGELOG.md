@@ -4,7 +4,7 @@ All notable changes to this package. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-22
+## [0.1.0] - 2026-12-23
 
 The first release: design revision 4 (`project/plans/upcoming/SealedStore.md`), built test-first.
 

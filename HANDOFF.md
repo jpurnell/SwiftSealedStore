@@ -40,7 +40,7 @@ Every slice of revision 4 is in, test-first, gate 0/0 at each commit: header and
 5. ~~Legacy fixtures from the **real** existing code (swift-oauth, SwiftMCPClient, SwiftPushInbox) at the commit before migration.~~ Done 2026-12-22.
 6. ~~Separate-agent review of the header, info layout, segment layer and anchors; fix what it finds.~~ Done 2026-12-22.
 7. ~~The five Apple simulators; gate 0/0; DocC `SealingGuide.md`; README, CHANGELOG, master plan reconciled.~~ Done 2026-12-22. Linux on Starscream: 95/95.
-8. Tag `0.1.0`. Migrate SwiftPushInbox against it (a separate session there). The further outside look; then 1.0.0 (not waiting for VaultMCP).
+8. ~~Tag `0.1.0`.~~ Tagged 2026-12-23. Migrate SwiftPushInbox against it (a separate session there). The further outside look; then 1.0.0 (not waiting for VaultMCP).
 
 ## Running the other platforms (verified 2026-12-21)
 

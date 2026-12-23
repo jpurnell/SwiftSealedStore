@@ -80,7 +80,7 @@ Sources/SwiftSealedStore/
 
 ---
 
-## Current Status (0.1.0, 2026-12-22)
+## Current Status (0.1.0, tagged 2026-12-23)
 
 - [x] Format version 1: header, HKDF-SHA384 derivation, key commitment, Tink segment layer.
 - [x] `SealingContext`, `SealingKeyID`, `SealingKeyRing` with expiry.
@@ -99,7 +99,7 @@ Sources/SwiftSealedStore/
 2. ~~SwiftSecureFileStore 1.2.0: streamed read and replace (a release of its own).~~ Shipped 2026-12-22.
 3. ~~Tests first from independent fixtures, then the header, key ID and ring (with expiry), context, segment layer, `SealedValue`, `SealedHeader`, `SealedFile` with anchors and streams, `LegacyFormat`.~~ Done 2026-12-22. One lapse recorded honestly: slice 3's tests were written but not run red before its code.
 4. ~~Separate-agent review of the header, info layout, segment layer and anchors; Linux and five Apple platforms; gate 0 errors and 0 warnings.~~ Done 2026-12-22. The review found the cryptography sound; its defects were in the anchor state machine and were fixed before tagging.
-5. Tag 0.1.0. Migrate SwiftPushInbox against it (the first real consumer); the further outside look at revision 4's additions; then 1.0.0 (not waiting for VaultMCP).
+5. ~~Tag 0.1.0.~~ Tagged 2026-12-23. Migrate SwiftPushInbox against it (the first real consumer); the further outside look at revision 4's additions; then 1.0.0 (not waiting for VaultMCP).
 6. Migrations: SwiftIdentity (replacement), then swift-oauth and SwiftMCPClient together, then VaultMCP's restricted tier once its own design (items 4.1, 4.2) is settled; each in its own package and release.
 
 Not on the 12-21 release list.
