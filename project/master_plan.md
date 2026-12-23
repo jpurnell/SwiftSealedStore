@@ -88,8 +88,7 @@ Sources/SwiftSealedStore/
 - [x] `SealedFile` whole and streamed, `remove`; `FreshnessAnchor`, `SealedManifest`.
 - [x] `LegacyFormat`, with fixtures from each consumer's own code.
 - [x] Separate-agent review; its four defects fixed with regression tests (design, "The separate-agent review").
-- [x] 95 tests: macOS, iOS / tvOS / watchOS / visionOS simulators. Gate 0 errors, 0 warnings.
-- [ ] Linux (Starscream) with all 95 tests: last passed at 80 (`e1828e9`), before slice 7 and the review fixes.
+- [x] 95 tests: macOS, iOS / tvOS / watchOS / visionOS simulators, Linux (Starscream, Swift 6.4.3). Gate 0 errors, 0 warnings.
 - [x] DocC Sealing Guide.
 - [ ] Outside review of revision 4's additions (reviewer and timing to confirm, question 11).
 - [ ] First consumer migration (SwiftPushInbox).

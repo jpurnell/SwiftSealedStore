@@ -6,7 +6,7 @@
 
 ## Status: 0.1.0 built (2026-12-22)
 
-Every slice of revision 4 is in, test-first, gate 0/0 at each commit: header and constants; HKDF-SHA384 derivation with key commitment; Tink's segment layer; `SealedValue` (seal, open, reseal); `SealedHeader.peek`; `SealedFile` whole and streamed with freshness anchors and `SealedManifest`; `LegacyFormat`. 95 tests pass on macOS and the iOS 27.3, tvOS 27.2, watchOS 27.2 and visionOS 27.3 simulators (throwaway devices, created for the run and deleted after it). **Linux has not run the 95**: it last passed 80/80 at `e1828e9`. Run it before tagging; the NFC normalization uses Foundation's `precomposedStringWithCanonicalMapping`, which on Linux is swift-corelibs / swift-foundation. The separate-agent review found the cryptography sound and four defects in the anchor bookkeeping and header binding; all fixed with regression tests (`ReviewFindingsTests.swift`, commit `c7ea5f5`).
+Every slice of revision 4 is in, test-first, gate 0/0 at each commit: header and constants; HKDF-SHA384 derivation with key commitment; Tink's segment layer; `SealedValue` (seal, open, reseal); `SealedHeader.peek`; `SealedFile` whole and streamed with freshness anchors and `SealedManifest`; `LegacyFormat`. 95 tests pass on macOS and the iOS 27.3, tvOS 27.2, watchOS 27.2 and visionOS 27.3 simulators (throwaway devices, created for the run and deleted after it). Linux (Starscream, Swift 6.4.3) passes all 95 too, including NFC normalization through Linux Foundation's `precomposedStringWithCanonicalMapping`. The separate-agent review found the cryptography sound and four defects in the anchor bookkeeping and header binding; all fixed with regression tests (`ReviewFindingsTests.swift`, commit `c7ea5f5`).
 
 **Fixtures and their provenance:** `Tests/SwiftSealedStoreTests/Fixtures/README.md`. Legacy fixtures are regenerated with `scripts/legacy-fixtures` (build it with `--scratch-path` outside the repo, or the gate scans the consumers' checkouts and times out).
 
@@ -39,7 +39,7 @@ Every slice of revision 4 is in, test-first, gate 0/0 at each commit: header and
 4. ~~Green: header; key ID and ring (expiry); context; segment layer; `SealedValue`; `SealedHeader`; `SealedFile` with anchors and streams; `LegacyFormat`; `SealedStoreError`.~~ Done 2026-12-22.
 5. ~~Legacy fixtures from the **real** existing code (swift-oauth, SwiftMCPClient, SwiftPushInbox) at the commit before migration.~~ Done 2026-12-22.
 6. ~~Separate-agent review of the header, info layout, segment layer and anchors; fix what it finds.~~ Done 2026-12-22.
-7. ~~The five Apple simulators; gate 0/0; DocC `SealingGuide.md`; README, CHANGELOG, master plan reconciled.~~ Done 2026-12-22. **Linux on Starscream with all 95: not yet.**
+7. ~~The five Apple simulators; gate 0/0; DocC `SealingGuide.md`; README, CHANGELOG, master plan reconciled.~~ Done 2026-12-22. Linux on Starscream: 95/95.
 8. Tag `0.1.0`. Migrate SwiftPushInbox against it (a separate session there). The further outside look; then 1.0.0 (not waiting for VaultMCP).
 
 ## Running the other platforms (verified 2026-12-21)
