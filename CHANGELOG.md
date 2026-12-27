@@ -4,6 +4,21 @@ All notable changes to this package. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-27
+
+0.1.0, promoted. **No change to the format, the public API or the code since 0.1.0**: format version 1 and every public type are now
+covered by Semantic Versioning, so an incompatible change to either needs 2.0.0, and a new format needs a new version byte.
+
+- **Two consumers.** VaultMCP 0.12.0, in production since 2026-12-27: its restricted tier seals documents under a `SealedManifest` on a
+  login-Keychain root anchor, reads them back and removes them through the manifest. SwiftPushInbox: sealed Mac history, merged 2026-12-26.
+  Its first launch on a real Mac with a history written by the earlier build, on 2026-12-27, opened that file through `LegacyFormat` and
+  rewrote it as format version 1 at the first save. The design's Rule 5 (a consumer resolves the tag from a clean resolve and passes its
+  own tests) is met by both.
+- **Released without the further outside look at revision 4's additions** (design question 15.11), which the plan had placed before 1.0.
+  The owner's decision, 2026-12-27. The request packet (`b5b237a`) stays ready. A finding from a later review becomes a patch release, or,
+  if it touches the format, a new format version.
+- Linux (Starscream, Swift 6.4.3) and the five Apple platforms pass all 95 tests, as for 0.1.0.
+
 ## [0.1.0] - 2026-12-23
 
 The first release: design revision 4 (`project/plans/upcoming/SealedStore.md`), built test-first.
@@ -23,5 +38,6 @@ The first release: design revision 4 (`project/plans/upcoming/SealedStore.md`), 
 ### Review
 - A separate-agent review of the derivation, header, segment layer, anchors and legacy path found the cryptography sound and four defects in the anchor bookkeeping and header binding, all fixed with regression tests before this release (design, "The separate-agent review").
 
-[Unreleased]: https://github.com/jpurnell/SwiftSealedStore/compare/0.1.0...HEAD
+[Unreleased]: https://github.com/jpurnell/SwiftSealedStore/compare/1.0.0...HEAD
+[1.0.0]: https://github.com/jpurnell/SwiftSealedStore/compare/0.1.0...1.0.0
 [0.1.0]: https://github.com/jpurnell/SwiftSealedStore/releases/tag/0.1.0

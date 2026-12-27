@@ -363,7 +363,7 @@ N/A. swift-crypto is the only backend on every platform (CryptoKit on Apple plat
 
 **Answered 2026-12-22, on revision 4:**
 10. Freshness anchors (4.4), opt-in per call: **yes**.
-11. A further outside look at revision 4's additions (header and info layout, commitment, segment layer, anchors, manifest) before 1.0: **"probably, let's confirm"**. Planned; the reviewer and timing are to be confirmed with the owner before 1.0.
+11. A further outside look at revision 4's additions (header and info layout, commitment, segment layer, anchors, manifest) before 1.0: **"probably, let's confirm"**. ~~Planned; the reviewer and timing are to be confirmed with the owner before 1.0.~~ **Owner, 2026-12-27: not a gate.** 1.0.0 was released without it; the packet (`b5b237a`) stays ready, and a later finding becomes a patch release or a new format version.
 12. `SealedManifest` in the package now: **yes** (4.4).
 13. 1.0 waits for VaultMCP: **no**, "let's get it done".
 14. Segment size 65,536 ciphertext bytes: **ok**.
