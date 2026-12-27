@@ -2,7 +2,9 @@
 
 **Written:** 2026-12-22 (evening), by the session that built 0.1.0. **Use:** `/recover`, pointing at this file.
 **Read next, in order:** `project/plans/upcoming/SealedStore.md` (the design, revision 4, including "Implementation notes" and "The separate-agent review" near the end), `Sources/SwiftSealedStore/SwiftSealedStore.docc/SealingGuide.md`, `project/master_plan.md`, `CLAUDE.md`.
-**Goal now:** 0.1.0 is built. Next is the first consumer migration (SwiftPushInbox, in a session there), the outside review of revision 4's additions, then 1.0.0. Strict TDD. This is cryptographic code: correctness and review matter more than speed.
+**Update 2026-12-27: shipped.** 0.1.0 is in production in VaultMCP 0.12.0's restricted tier (Teletran 2), and SwiftPushInbox's migration is merged (PR #4). Rule 5 is met. **What 1.0 needs:** the outside look at revision 4's additions (question 15.11; packet `b5b237a`, reviewer and date to confirm, or the owner's decision that it is not required), then an API freeze and the doc reconciliation. `project/master_plan.md`, Current Status.
+
+**Goal then (2026-12-22):** 0.1.0 is built. Next is the first consumer migration (SwiftPushInbox, in a session there), the outside review of revision 4's additions, then 1.0.0. Strict TDD. This is cryptographic code: correctness and review matter more than speed.
 
 ## Status: 0.1.0 built (2026-12-22)
 
