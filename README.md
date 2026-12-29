@@ -26,3 +26,7 @@ See the DocC article **Sealing Guide** for files, streams, key rotation, freshne
 **What it is not:** a key store. Where a key lives is the application's decision. This package never depends on SwiftKeychain.
 
 **Dependencies:** swift-crypto 5.2.0 or later (no algorithm is implemented here) and SwiftSecureFileStore 1.2.0 or later.
+
+## License
+
+MIT; see [LICENSE](LICENSE). Test vectors from other projects keep their own licenses, listed in [NOTICE.md](NOTICE.md).

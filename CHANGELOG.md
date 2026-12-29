@@ -4,6 +4,8 @@ All notable changes to this package. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+- **MIT license, and the repository is public** (owner, 2026-12-29), so the public packages that seal with it (swift-oauth, SwiftMCPClient, swift-identity) can depend on it. `NOTICE.md` lists the test vectors' own licenses (Wycheproof and Tink, Apache 2.0). No code change.
+
 ## [1.0.0] - 2026-12-27
 
 0.1.0, promoted. **No change to the format, the public API or the code since 0.1.0**: format version 1 and every public type are now
