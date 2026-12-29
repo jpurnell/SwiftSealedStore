@@ -2,6 +2,8 @@
 
 **Written:** 2026-12-22 (evening), by the session that built 0.1.0. **Use:** `/recover`, pointing at this file.
 **Read next, in order:** `project/plans/upcoming/SealedStore.md` (the design, revision 4, including "Implementation notes" and "The separate-agent review" near the end), `Sources/SwiftSealedStore/SwiftSealedStore.docc/SealingGuide.md`, `project/master_plan.md`, `CLAUDE.md`.
+**Update 2026-12-29: 1.0.1** (`STABILITY.md`, MIT license, repository public; no code change). Next: swift-oauth and SwiftMCPClient migrations (#1, #2) are built on their `feat/sealed-store` branches; SwiftIdentity's (#4) is proposed there (`project/plans/proposals/SealedStoreAdoption.md`). The outside look at revision 4 (15.11) is still worth doing now the code is public.
+
 **Update 2026-12-27, later: 1.0.0 released** (0.1.0 promoted, no code change), without the further outside look at revision 4's additions, by the owner's decision; the packet stays ready. SwiftPushInbox's real-Mac legacy check passed. Next: each consumer moves its pin to 1.0 in its own release.
 
 **Update 2026-12-27: shipped.** 0.1.0 is in production in VaultMCP 0.12.0's restricted tier (Teletran 2), and SwiftPushInbox's migration is merged (PR #4). Rule 5 is met. **What 1.0 needs:** the outside look at revision 4's additions (question 15.11; packet `b5b237a`, reviewer and date to confirm, or the owner's decision that it is not required), then an API freeze and the doc reconciliation. `project/master_plan.md`, Current Status.

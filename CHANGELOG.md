@@ -4,6 +4,11 @@ All notable changes to this package. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
+Documentation and licensing only; no code, API or format change.
+
+- **`STABILITY.md`: what 1.x promises.** The format (version 1, algorithm 1) and its meaning are fixed, every 1.x opens what any 1.x wrote, and the default written format does not change within 1.x. **`SealedStoreError` is declared open:** a minor may add a case, so switch over it with a `default`. 1.0.0 stated no policy, which strictly made any new case a major and every additive plan item (a second algorithm, for one) a 2.0; both consumers already had a `default` or did not switch. `FreshnessAnchor` gains requirements only with default implementations. The public API's dependencies (swift-crypto's `SymmetricKey`, SwiftSecureFileStore's `FileStoreError`) are named.
 - **MIT license, and the repository is public** (owner, 2026-12-29), so the public packages that seal with it (swift-oauth, SwiftMCPClient, swift-identity) can depend on it. `NOTICE.md` lists the test vectors' own licenses (Wycheproof and Tink, Apache 2.0). No code change.
 
 ## [1.0.0] - 2026-12-27
@@ -40,6 +45,7 @@ The first release: design revision 4 (`project/plans/upcoming/SealedStore.md`), 
 ### Review
 - A separate-agent review of the derivation, header, segment layer, anchors and legacy path found the cryptography sound and four defects in the anchor bookkeeping and header binding, all fixed with regression tests before this release (design, "The separate-agent review").
 
-[Unreleased]: https://github.com/jpurnell/SwiftSealedStore/compare/1.0.0...HEAD
+[Unreleased]: https://github.com/jpurnell/SwiftSealedStore/compare/1.0.1...HEAD
+[1.0.1]: https://github.com/jpurnell/SwiftSealedStore/compare/1.0.0...1.0.1
 [1.0.0]: https://github.com/jpurnell/SwiftSealedStore/compare/0.1.0...1.0.0
 [0.1.0]: https://github.com/jpurnell/SwiftSealedStore/releases/tag/0.1.0
