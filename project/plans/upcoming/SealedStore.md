@@ -235,7 +235,7 @@ Each existing format is `AES.GCM.combined` with no header. A legacy blob opens *
 | 1 | swift-oauth `EncryptedFileClientStorage` | the sealed format; `init(url:key:)` kept; a key-ring initializer added | `(swift-oauth, client-storage)` | yes | consumer's choice; the guide recommends one |
 | 2 | SwiftMCPClient `EncryptedFileRegistrationStore` | same, key still from `CredentialStoreKey` | `(swiftmcpclient, registration-store)` | yes | as #1 |
 | 3 | SwiftPushInbox `AESGCMSealer` | a new conformance behind `HistorySealer` | `(swiftpushinbox, history)` | yes | optional |
-| 4 | SwiftIdentity `SealingKey` | seal per value | `(swiftidentity, totp-key, subject)` | **none**: no deployed blobs (owner, 2026-12-22) | n/a (values in its own store) |
+| 4 | SwiftIdentity `SealingKey` | seal per value | ~~`(swiftidentity, totp-key, subject)`~~ `(swiftidentity, totp-key.<parameters identifier>, subject)`: the parameters stay bound, as they are today (owner, 2026-12-29; SwiftIdentity `SealedStoreAdoption.md` §3.2) | **none**: no deployed blobs (owner, 2026-12-22) | n/a (values in its own store) |
 | **5** | **VaultMCP restricted tier** | **new**: restricted documents sealed at rest, large ones streamed | `(vaultmcp, restricted-document, <document path>)` (provisional) | none: nothing sealed today | **yes**, through a sealed manifest (Section 4.4) |
 
 **Order:** #3 first, then #4, then #1 and #2 together. **#5 follows VaultMCP's own restricted-tier decisions** (its plan items 4.1, on-disk shape, and 4.2, the unlock that must yield or release the key); its needs shape this package's 0.x API now, but its adoption is its own release. Each migration is a release of its own package; this proposal performs none.
